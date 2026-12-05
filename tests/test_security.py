@@ -93,6 +93,25 @@ async def test_app_applies_headers_to_error_responses(test_settings, asgi_call):
     assert "content-security-policy" in csp_headers
 
 
+async def test_security_headers_on_body_too_large(test_settings, asgi_call):
+    app = make_app(
+        test_settings,
+        max_body_bytes=1,
+        validate_sessions=False,
+    )
+    status, body, headers, _ = await asgi_call(
+        app,
+        method="POST",
+        path="/submit",
+        body=b"xx",
+    )
+    assert status == 413
+    assert b"Request body too large" in body
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["x-frame-options"] == "DENY"
+    assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+
 async def test_security_can_be_disabled(test_settings, asgi_call):
     app = make_app(test_settings, security=False, validate_sessions=False)
     _, _, headers, _ = await asgi_call(app, path="/health")

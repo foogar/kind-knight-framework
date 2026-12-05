@@ -176,7 +176,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.3.0a1
+pip install --pre kind-knight-framework==0.3.0a2
 ```
 
 ## Extending

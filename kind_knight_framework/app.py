@@ -108,14 +108,18 @@ class App:
         started = time.perf_counter()
         request: Request | None = None
         try:
-            body = await _read_body(receive, self.max_body_bytes)
-            request = Request.from_scope(scope, body)
+            # Build the request before reading the body so error responses
+            # (413 body-too-large, 499 disconnect) still receive security and
+            # CORS headers.
+            request = Request.from_scope(scope, b"")
             request.state["request_id"] = (
                 request.header("x-request-id") or uuid.uuid4().hex
             )
             request.state["settings"] = self.settings
             if self.security is not None:
                 self.security.prepare(request)
+            body = await _read_body(receive, self.max_body_bytes)
+            request.body = body
             auth.load_session(request, validate_epoch=self.validate_sessions)
 
             preflight = self.cors.preflight(request) if self.cors else None
