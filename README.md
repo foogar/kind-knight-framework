@@ -103,6 +103,8 @@ install_oauth(app)  # registers /auth/<provider>/login and callback routes
 
 Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default. Facebook has no verification flag of its own, so enabling `OAUTH_FACEBOOK_TRUST_EMAIL=1` is an explicit policy decision to treat its email as trusted for linking.
 
+Facebook's Graph API versions expire, so the provider builds its endpoints from a supported version (currently `v27.0`). Set `OAUTH_FACEBOOK_API_VERSION` to move to a newer version before Meta removes the default one.
+
 Pass `next` to return to a local path after login, e.g.
 `/auth/google/login?next=/join/<token>`. The value is kept in a short-lived
 signed cookie and only local absolute paths are accepted, so it cannot become an

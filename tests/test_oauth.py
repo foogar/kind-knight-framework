@@ -174,6 +174,34 @@ def test_facebook_email_trust_is_opt_in():
     assert trusted._identity({"id": "facebook-1"}).email_verified is False
 
 
+def test_facebook_uses_a_supported_graph_version():
+    from kind_knight_framework.auth.providers.facebook import FacebookProvider
+
+    default = FacebookProvider(
+        ProviderConfig(client_id="id", client_secret="secret")
+    )
+    assert "/v27.0/" in default.authorize_endpoint
+    assert "/v27.0/" in default.token_endpoint
+    assert "/v27.0/me" in default.userinfo_endpoint
+
+    custom = FacebookProvider(
+        ProviderConfig(
+            client_id="id", client_secret="secret", api_version="v25.0"
+        )
+    )
+    assert "/v25.0/" in custom.authorize_endpoint
+    assert "/v25.0/" in custom.token_endpoint
+    assert "/v25.0/me" in custom.userinfo_endpoint
+
+
+def test_facebook_api_version_from_env(monkeypatch):
+    from kind_knight_framework.auth.providers.facebook import FacebookProvider
+
+    monkeypatch.setenv("OAUTH_FACEBOOK_API_VERSION", "v26.0")
+    config = FacebookProvider.config_from_env("https://example.test")
+    assert config.api_version == "v26.0"
+
+
 def test_safe_next_only_local_paths():
     for value in ("/join/abc", "/#/list/2", "/path?x=1"):
         assert oauth._safe_next(value) == value

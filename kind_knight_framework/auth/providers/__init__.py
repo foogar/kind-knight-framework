@@ -37,6 +37,7 @@ class ProviderConfig:
     scopes: tuple[str, ...] = ()
     trust_email: bool = False
     tenant: str = "common"
+    api_version: str = ""
 
     @property
     def configured(self) -> bool:
@@ -111,6 +112,9 @@ class OAuthProvider:
             scopes=scopes,
             trust_email=_flag(f"OAUTH_{upper}_TRUST_EMAIL", cls.trust_email),
             tenant=_env(f"OAUTH_{upper}_TENANT", default="common"),
+            api_version=_env(
+                f"OAUTH_{upper}_API_VERSION", f"{upper}_API_VERSION"
+            ),
         )
 
     def authorize_url(self, state: str, code_challenge: str = "", redirect_uri: str = "") -> str:

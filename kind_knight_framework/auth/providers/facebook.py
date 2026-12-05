@@ -10,14 +10,28 @@ from . import OAuthIdentity, OAuthProvider, register_provider
 @register_provider
 class FacebookProvider(OAuthProvider):
     name = "facebook"
-    authorize_endpoint = "https://www.facebook.com/v19.0/dialog/oauth"
-    token_endpoint = "https://graph.facebook.com/v19.0/oauth/access_token"
-    userinfo_endpoint = (
-        "https://graph.facebook.com/me?fields=id,name,email,picture.type(large)"
-    )
+    # Graph API versions expire roughly two years after release. v19.0 was
+    # removed on 21 May 2026, so always build the endpoints from a version that
+    # Meta still supports. Override with OAUTH_FACEBOOK_API_VERSION when a
+    # newer version is needed; the default is the latest release as of v3.
+    default_api_version = "v27.0"
     default_scopes = ("email", "public_profile")
     trust_email = False
     scope_separator = ","
+
+    def __init__(self, config: ProviderConfig) -> None:
+        super().__init__(config)
+        version = config.api_version or self.default_api_version
+        self.authorize_endpoint = (
+            f"https://www.facebook.com/{version}/dialog/oauth"
+        )
+        self.token_endpoint = (
+            f"https://graph.facebook.com/{version}/oauth/access_token"
+        )
+        self.userinfo_endpoint = (
+            f"https://graph.facebook.com/{version}/me"
+            "?fields=id,name,email,picture.type(large)"
+        )
 
     def _identity(self, data: dict[str, Any]) -> OAuthIdentity:
         subject = str(data.get("id", ""))
