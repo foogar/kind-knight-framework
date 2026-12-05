@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from ._lazy import MissingOptionalDependency
 from .app import App, make_app
@@ -38,6 +38,7 @@ from .router import (
     websocket,
     websocket_dispatch,
 )
+from .security import CspConfig, Security, SecurityConfig
 from .static import serve_static
 from .web import (
     HTTPError,
@@ -52,10 +53,13 @@ from .web import (
 
 __all__ = [
     "App",
+    "CspConfig",
     "HTTPError",
     "MissingOptionalDependency",
     "Request",
     "Response",
+    "Security",
+    "SecurityConfig",
     "Settings",
     "WebSocket",
     "WebSocketDisconnect",

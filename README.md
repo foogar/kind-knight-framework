@@ -56,6 +56,13 @@ Settings come from environment variables (a `.env` in the app directory is also 
 | `SESSION_MAX_AGE` | Session lifetime in seconds (default 14 days). |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW` | Rate-limit controls. |
 | `STATIC_DIR`, `TEMPLATES_DIR` | App-relative asset directories. |
+| `CSP_ENABLED` | Enable a default CSP (`default-src 'self'`); off by default. |
+| `CSP_POLICY` | Raw CSP string; overrides `CSP_ENABLED`. |
+| `CSP_REPORT_ONLY` | Emit `Content-Security-Policy-Report-Only`. |
+| `CSP_NONCE` | Add a per-request nonce to `script-src`. |
+| `HSTS_ENABLED` | Emit HSTS over HTTPS (default on). |
+| `HSTS_MAX_AGE`, `HSTS_INCLUDE_SUBDOMAINS`, `HSTS_PRELOAD` | HSTS tuning. |
+| `FRAME_OPTIONS` | `X-Frame-Options` value (default `DENY`). |
 
 ## Optional features
 
@@ -67,6 +74,7 @@ Only features with third-party dependencies need an extra. Optional modules are 
 | OIDC `id_token` verification | `oauth-oidc` (`pip install .[oauth-oidc]`) | `provider.verify_id_token(token, nonce=...)` |
 | Templating (Jinja2) | `templating` (`pip install .[templating]`) | `TemplateEngine(...).render("page.html", request=request)` |
 | WebSocket support | none (server-provided) | `@websocket(r"/ws")`; uvicorn handles the transport. |
+| Security headers / CSP | none | On by default; configure `SecurityConfig`/`CspConfig`. |
 | CORS | none | `make_app(cors=CorsConfig.from_env())` |
 | Response caching | none | `@cached(ttl=60)` |
 | Logging hooks | none | `make_app(request_logger=RequestLogger())` |
@@ -129,6 +137,30 @@ from kind_knight_framework.cors import CorsConfig
 
 app = make_app(cors=CorsConfig(allow_origins=("https://app.example",), allow_credentials=True))
 ```
+
+### Security headers and CSP
+
+Baseline headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP) are applied to every response by default. HSTS is emitted only for HTTPS requests. Disable them with `make_app(security=False)`.
+
+CSP is opt-in because it is app-specific:
+
+```python
+from kind_knight_framework import make_app
+from kind_knight_framework.security import CspConfig, SecurityConfig
+
+app = make_app(
+    security=SecurityConfig(
+        csp=CspConfig(
+            script_src=("'self'",),
+            img_src=("'self'", "https://*.googleusercontent.com"),
+            connect_src=("'self'", "wss://example.com"),
+            use_nonce=True,
+        )
+    )
+)
+```
+
+With `use_nonce=True`, `request.state["csp_nonce"]` is available before handlers run; `TemplateEngine` also exposes it as `csp_nonce` in template context. Set `CSP_POLICY` to use an existing raw policy instead, and `CSP_REPORT_ONLY=1` to roll out without enforcing.
 
 ## Extending
 

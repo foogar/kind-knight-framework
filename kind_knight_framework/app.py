@@ -13,6 +13,7 @@ from .cors import Cors, CorsConfig
 from .health import Health
 from .logger import RequestLogger
 from .router import dispatch, websocket_dispatch
+from .security import Security, SecurityConfig
 from .static import serve_static
 from .web import HTTPError, Request, Response, json_response
 
@@ -48,6 +49,7 @@ class App:
         cors: Cors | CorsConfig | None = None,
         health: Health | bool | None = True,
         request_logger: RequestLogger | None = None,
+        security: Security | SecurityConfig | bool | None = None,
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -68,6 +70,16 @@ class App:
         if health is True:
             health = Health()
         self.health: Health | None = health if health is not False else None
+        if security is False:
+            self.security: Security | None = None
+        elif isinstance(security, SecurityConfig):
+            self.security = Security(security)
+        elif isinstance(security, Security):
+            self.security = security
+        else:
+            self.security = Security(
+                SecurityConfig.from_env(self.settings.csp_enabled)
+            )
         self.request_logger = request_logger
         self.session_store = None
 
@@ -102,6 +114,8 @@ class App:
                 request.header("x-request-id") or uuid.uuid4().hex
             )
             request.state["settings"] = self.settings
+            if self.security is not None:
+                self.security.prepare(request)
             auth.load_session(request, validate_epoch=self.validate_sessions)
 
             preflight = self.cors.preflight(request) if self.cors else None
@@ -130,6 +144,8 @@ class App:
             )
 
         if request is not None:
+            if self.security is not None:
+                self.security.apply(request, response)
             if self.cors is not None:
                 self.cors.apply(request, response)
             if self.request_logger is not None:
@@ -173,6 +189,7 @@ def make_app(
     cors: Cors | CorsConfig | None = None,
     health: Health | bool | None = True,
     request_logger: RequestLogger | None = None,
+    security: Security | SecurityConfig | bool | None = None,
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -184,6 +201,7 @@ def make_app(
         cors=cors,
         health=health,
         request_logger=request_logger,
+        security=security,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

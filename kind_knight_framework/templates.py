@@ -56,6 +56,7 @@ class TemplateEngine:
         if request is not None:
             values.setdefault("request", request)
             values.setdefault("csrf_token", request.session.get("csrf", ""))
+            values.setdefault("csp_nonce", request.state.get("csp_nonce", ""))
         html = self.env.get_template(name).render(**values)
         response = html_response(html, status=status)
         if headers:
@@ -73,6 +74,7 @@ class TemplateEngine:
         if request is not None:
             values.setdefault("request", request)
             values.setdefault("csrf_token", request.session.get("csrf", ""))
+            values.setdefault("csp_nonce", request.state.get("csp_nonce", ""))
         return self.env.from_string(source).render(**values)
 
 

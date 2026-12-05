@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kind-knight-framework"
-version = "0.2.0"
+version = "0.2.1"
 description = "A lightweight ASGI framework: router, static serving, auth, rate limiting, and SQLite utilities."
 readme = "README.md"
 requires-python = ">=3.10"

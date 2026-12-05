@@ -113,7 +113,7 @@ class Settings:
                 "strict": "Strict",
                 "none": "None",
             }.get(os.getenv("SESSION_COOKIE_SAMESITE", "lax").strip().lower(), "Lax"),
-            csp_enabled=_flag("CSP_ENABLED", True),
+            csp_enabled=_flag("CSP_ENABLED", False),
             dev_auth_enabled=_flag("DEV_AUTH_ENABLED", False),
             public_base_url=os.getenv("PUBLIC_BASE_URL", ""),
             rate_limit_enabled=_flag("RATE_LIMIT_ENABLED", True),

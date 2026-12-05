@@ -91,6 +91,14 @@
 - [x] Explicit `Health` install through `make_app(health=...)`.
 - [x] Optional database connectivity check; 503 when degraded.
 
+## 10a. Security headers / CSP — done
+- [x] Baseline headers applied to every response (including errors/static/health).
+- [x] HSTS only over HTTPS / `X-Forwarded-Proto: https`.
+- [x] Configurable `X-Frame-Options`, referrer, permissions, COOP/CORP.
+- [x] Opt-in structured CSP (`CspConfig`) and raw policy (`CSP_POLICY`).
+- [x] Report-only mode and per-request nonce for templates.
+- [x] `make_app(security=False)` opt-out; tests for headers, HSTS, CSP, nonce.
+
 ## 11. Testing & deployment — done
 - [x] Isolated tests for router, app pipeline, auth, OAuth, CORS, cache,
       templates, health, logging, sessions, and migration.
