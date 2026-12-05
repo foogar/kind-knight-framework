@@ -14,6 +14,7 @@ from ._version import __version__
 from ._lazy import MissingOptionalDependency
 from .app import App, make_app
 from .auth import (
+    check_origin,
     end_session,
     load_session,
     require_csrf,
@@ -64,6 +65,7 @@ __all__ = [
     "WebSocket",
     "WebSocketDisconnect",
     "__version__",
+    "check_origin",
     "clear_routes",
     "connection",
     "dispatch",

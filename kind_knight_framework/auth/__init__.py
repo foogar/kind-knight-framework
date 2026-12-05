@@ -6,6 +6,7 @@ import hmac
 import secrets
 import time
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 from ..config import Settings, settings as default_settings
 from ..web import HTTPError, Request, Response
@@ -193,8 +194,40 @@ def _csrf_token(request: Request) -> str:
     return ""
 
 
-def require_csrf(request: Request) -> None:
+def check_origin(
+    request: Request, *, allowed_origins: tuple[str, ...] = ()
+) -> None:
+    """Reject writes whose browser metadata says they came from elsewhere.
+
+    ``Origin`` is authoritative when present. ``Sec-Fetch-Site`` catches
+    same-site but cross-origin requests (for example a sibling subdomain) that
+    a plain CSRF token would otherwise allow. Requests from non-browser clients
+    have neither header and are left to the token check.
+    """
+
+    origin = request.header("origin")
+    allowed = bool(origin and origin in allowed_origins)
+    if origin and not allowed:
+        parsed = urlsplit(origin)
+        host = request.header("x-forwarded-host") or request.host
+        host = host.split(",", 1)[0].strip()
+        if not parsed.netloc or parsed.netloc.lower() != host.lower():
+            raise HTTPError(403, "Cross-origin request refused")
+
+    fetch_site = request.header("sec-fetch-site")
+    if fetch_site and fetch_site not in {"same-origin", "none"} and not allowed:
+        raise HTTPError(403, "Cross-origin request refused")
+
+
+def require_csrf(
+    request: Request,
+    *,
+    verify_origin: bool = True,
+    allowed_origins: tuple[str, ...] = (),
+) -> None:
     token = _csrf_token(request)
     expected = request.session.get("csrf", "")
     if not expected or not token or not hmac.compare_digest(token, expected):
         raise HTTPError(403, "Invalid or missing CSRF token")
+    if verify_origin:
+        check_origin(request, allowed_origins=allowed_origins)

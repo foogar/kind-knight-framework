@@ -99,6 +99,14 @@
 - [x] Report-only mode and per-request nonce for templates.
 - [x] `make_app(security=False)` opt-out; tests for headers, HSTS, CSP, nonce.
 
+## 10b. Application extension points — done
+- [x] `make_app(error_handler=...)` for HTML/API error rendering, including 500s.
+- [x] Numbered `migrations` above `SCHEMA_VERSION`, run once in transactions.
+- [x] OAuth `next` return-to, signed cookie, local-path validation.
+- [x] Configurable `SESSION_COOKIE_NAME` with `__Host-`/secure validation.
+- [x] `Origin` / `Sec-Fetch-Site` checks in `require_csrf`.
+- [x] Production `SESSION_SECRET` minimum length and placeholder rejection.
+
 ## 11. Testing & deployment — done
 - [x] Isolated tests for router, app pipeline, auth, OAuth, CORS, cache,
       templates, health, logging, sessions, and migration.

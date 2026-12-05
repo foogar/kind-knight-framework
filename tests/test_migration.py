@@ -92,6 +92,96 @@ def test_old_users_table_is_migrated(test_settings, tmp_path):
     assert tasks[0]["title"] == "Task one"
 
 
+def test_extra_migrations_run_above_base(test_settings, tmp_path):
+    settings = replace(test_settings, database_path=tmp_path / "extra.db")
+    database.configure(settings)
+    applied: list[int] = []
+
+    def first(conn):
+        conn.execute("CREATE TABLE app_first (id INTEGER)")
+        applied.append(6)
+
+    def second(conn):
+        conn.execute("CREATE TABLE app_second (id INTEGER)")
+        applied.append(7)
+
+    assert database.init_db(extra_migrations={6: first, 7: second}) == 7
+    assert applied == [6, 7]
+
+    with database.connection() as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert {"app_first", "app_second"} <= tables
+
+    # The stored version skips migrations that have already run.
+    assert database.init_db(extra_migrations={6: first, 7: second}) == 7
+    assert applied == [6, 7]
+
+
+def test_extra_migration_failure_rolls_back(test_settings, tmp_path):
+    settings = replace(test_settings, database_path=tmp_path / "failure.db")
+    database.configure(settings)
+
+    def broken(conn):
+        conn.execute("CREATE TABLE should_not_survive (id INTEGER)")
+        raise RuntimeError("migration failed")
+
+    with pytest.raises(RuntimeError, match="migration failed"):
+        database.init_db(extra_migrations={6: broken})
+
+    with database.connection() as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert version == database.SCHEMA_VERSION
+    assert "should_not_survive" not in tables
+
+
+def test_init_db_never_lowers_the_version(test_settings, tmp_path):
+    settings = replace(test_settings, database_path=tmp_path / "keep.db")
+    database.configure(settings)
+
+    def extra(conn):
+        conn.execute("CREATE TABLE app_keep (id INTEGER)")
+
+    assert database.init_db(extra_migrations={6: extra}) == 6
+    assert database.init_db() == 6
+
+
+def test_extra_migration_versions_must_be_above_base(test_settings, tmp_path):
+    settings = replace(test_settings, database_path=tmp_path / "bad.db")
+    database.configure(settings)
+    with pytest.raises(ValueError):
+        database.init_db(extra_migrations={database.SCHEMA_VERSION: lambda conn: None})
+
+
+def test_make_app_runs_app_migrations(test_settings):
+    def extra(conn):
+        conn.execute("CREATE TABLE app_via_app (id INTEGER)")
+
+    make_app(
+        test_settings,
+        migrations={6: extra},
+        validate_sessions=False,
+    )
+    with database.connection() as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert "app_via_app" in tables
+
+
 def test_make_app_migrates_on_startup(test_settings, tmp_path):
     old_settings = replace(test_settings, database_path=tmp_path / "startup.db")
     conn = sqlite3.connect(old_settings.database_path)

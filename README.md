@@ -48,7 +48,8 @@ Settings come from environment variables (a `.env` in the app directory is also 
 
 | Variable | Purpose |
 |---|---|
-| `SESSION_SECRET` | HMAC key for session cookies. Required unless `DEV_AUTH_ENABLED=1`. |
+| `SESSION_SECRET` | HMAC key for session cookies. Required in production; at least 32 characters and not a known placeholder. |
+| `SESSION_COOKIE_NAME` | Override the session cookie name (default `kk_session`, or `__Host-kk_session` when secure). |
 | `DATABASE_PATH` | SQLite file (default: `app.db` in the app directory). |
 | `PUBLIC_BASE_URL` | Absolute base URL used for OAuth redirects. |
 | `SESSION_COOKIE_SECURE` | Set to `1` behind HTTPS. |
@@ -102,6 +103,11 @@ install_oauth(app)  # registers /auth/<provider>/login and callback routes
 
 Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default.
 
+Pass `next` to return to a local path after login, e.g.
+`/auth/google/login?next=/join/<token>`. The value is kept in a short-lived
+signed cookie and only local absolute paths are accepted, so it cannot become an
+open redirect.
+
 Optional OIDC `id_token` verification is available through the `oauth-oidc` extra.
 
 ### WebSockets
@@ -127,7 +133,50 @@ async def form(request):
     return templates.render("form.html", request=request)
 ```
 
-`csrf_field()` is available inside templates and renders a hidden input using the session token. `require_csrf(request)` accepts the token from `X-CSRF-Token`, a form field, or a JSON field.
+`csrf_field()` is available inside templates and renders a hidden input using the session token. `require_csrf(request)` accepts the token from `X-CSRF-Token`, a form field, or a JSON field, and also rejects browser requests whose `Origin` or `Sec-Fetch-Site` indicates another site. For a credentialed CORS client, pass the allowed origins:
+`require_csrf(request, allowed_origins=("https://app.example",))`.
+
+### Error handlers
+
+`make_app(error_handler=...)` lets an app render its own error page while leaving API errors as JSON. The handler receives the request and the `HTTPError`:
+
+```python
+from html import escape
+
+from kind_knight_framework import HTTPError, Request, Response, make_app
+
+def errors(request: Request, exc: HTTPError):
+    if request.path.startswith("/api/"):
+        from kind_knight_framework import json_response
+        return json_response({"detail": exc.detail}, status=exc.status)
+    return Response(
+        status=exc.status,
+        body=f"<h1>{exc.status}</h1><p>{escape(exc.detail)}</p>".encode(),
+        headers={"Content-Type": "text/html; charset=utf-8"},
+    )
+
+app = make_app(error_handler=errors)
+```
+
+Unhandled exceptions also reach the handler as a `500`. If the handler itself
+raises, the framework logs it and falls back to the JSON error response.
+
+### Application migrations
+
+The framework owns `PRAGMA user_version` up to `SCHEMA_VERSION`; applications can
+add numbered migrations above it. Each runs once, in its own transaction:
+
+```python
+from kind_knight_framework import make_app
+
+def migrate_6(conn):
+    conn.execute("ALTER TABLE things ADD COLUMN colour TEXT")
+
+app = make_app(migrations={6: migrate_6})
+```
+
+Keys must be integers above `SCHEMA_VERSION`, and re-running `make_app` will not
+replay a migration whose version is already stored.
 
 ### CORS
 

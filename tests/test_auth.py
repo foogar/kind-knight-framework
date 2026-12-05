@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -93,6 +94,63 @@ def test_csrf_header_and_form(test_settings):
                 session={"csrf": "abc"},
             )
         )
+
+
+def test_csrf_origin_checks(test_settings):
+    same_origin = make_request(
+        method="POST",
+        headers={
+            "host": "app.example",
+            "origin": "https://app.example",
+            "x-csrf-token": "abc",
+        },
+        session={"csrf": "abc"},
+    )
+    auth.require_csrf(same_origin)
+
+    cross_origin = make_request(
+        method="POST",
+        headers={
+            "host": "app.example",
+            "origin": "https://evil.example",
+            "x-csrf-token": "abc",
+        },
+        session={"csrf": "abc"},
+    )
+    with pytest.raises(HTTPError):
+        auth.require_csrf(cross_origin)
+
+    cross_site = make_request(
+        method="POST",
+        headers={
+            "host": "app.example",
+            "sec-fetch-site": "cross-site",
+            "x-csrf-token": "abc",
+        },
+        session={"csrf": "abc"},
+    )
+    with pytest.raises(HTTPError):
+        auth.require_csrf(cross_site)
+
+    allowed = make_request(
+        method="POST",
+        headers={
+            "host": "app.example",
+            "origin": "https://other.example",
+            "x-csrf-token": "abc",
+        },
+        session={"csrf": "abc"},
+    )
+    auth.require_csrf(allowed, allowed_origins=("https://other.example",))
+
+    auth.require_csrf(cross_origin, verify_origin=False)
+
+
+def test_custom_cookie_name_is_used(test_settings):
+    configured = replace(test_settings, session_cookie_name="checklist_session")
+    response = Response()
+    auth.start_session(response, 1, config=configured)
+    assert response.cookies[0].startswith("checklist_session=")
 
 
 def test_end_session(test_settings):

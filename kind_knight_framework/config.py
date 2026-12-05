@@ -62,6 +62,22 @@ def _int(name: str, default: int, minimum: int = 1) -> int:
 
 SESSION_MAX_AGE = _int("SESSION_MAX_AGE", 60 * 60 * 24 * 14)
 
+MIN_SECRET_LENGTH = 32
+INSECURE_SECRETS = {
+    "secret",
+    "changeme",
+    "change-me",
+    "password",
+    "dev",
+    "development",
+    "test",
+    "test-secret",
+    "dev-secret",
+    "replace-me",
+    "replace-with-a-long-random-value",
+    "your-secret-here",
+}
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -84,19 +100,46 @@ class Settings:
     port: int
     static_dir: Path
     templates_dir: Path
+    session_cookie_name: str | None = None
 
     @property
     def cookie_name(self) -> str:
+        if self.session_cookie_name:
+            return self.session_cookie_name
         return "__Host-kk_session" if self.session_cookie_secure else "kk_session"
 
     def validate(self) -> None:
         """Fail fast on insecure configuration outside explicit dev mode."""
 
-        if not self.session_secret and not self.dev_auth_enabled:
-            raise RuntimeError(
-                "SESSION_SECRET must be set (or DEV_AUTH_ENABLED=1 for local "
-                "development). Signing sessions with an empty key is unsafe."
-            )
+        if not self.session_secret:
+            if not self.dev_auth_enabled:
+                raise RuntimeError(
+                    "SESSION_SECRET must be set (or DEV_AUTH_ENABLED=1 for local "
+                    "development). Signing sessions with an empty key is unsafe."
+                )
+        elif not self.dev_auth_enabled:
+            if self.session_secret.strip().lower() in INSECURE_SECRETS:
+                raise RuntimeError(
+                    "SESSION_SECRET is a known placeholder. Generate a real one "
+                    'with: python -c "import secrets; print(secrets.token_urlsafe(48))"'
+                )
+            if len(self.session_secret) < MIN_SECRET_LENGTH:
+                raise RuntimeError(
+                    f"SESSION_SECRET must be at least {MIN_SECRET_LENGTH} "
+                    f"characters (got {len(self.session_secret)})."
+                )
+
+        if self.session_cookie_name:
+            name = self.session_cookie_name
+            if any(char in name for char in " \t\r\n;,="):
+                raise RuntimeError(
+                    "SESSION_COOKIE_NAME must not contain whitespace or cookie "
+                    "delimiters"
+                )
+            if name.startswith("__Host-") and not self.session_cookie_secure:
+                raise RuntimeError(
+                    "__Host- cookies require SESSION_COOKIE_SECURE=1"
+                )
 
     @classmethod
     def from_env(cls, app_dir: Path | None = None) -> "Settings":
@@ -105,7 +148,8 @@ class Settings:
             base_dir=BASE_DIR,
             app_dir=app_dir,
             database_path=Path(os.getenv("DATABASE_PATH", str(app_dir / "app.db"))),
-            session_secret=os.getenv("SESSION_SECRET", ""),
+            session_secret=os.getenv("SESSION_SECRET", "").strip(),
+            session_cookie_name=os.getenv("SESSION_COOKIE_NAME", "").strip() or None,
             session_max_age=_int("SESSION_MAX_AGE", SESSION_MAX_AGE),
             session_cookie_secure=_flag("SESSION_COOKIE_SECURE", False),
             session_cookie_samesite={

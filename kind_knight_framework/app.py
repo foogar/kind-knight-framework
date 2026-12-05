@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 
 from . import auth, database, ratelimit
 from .config import Settings, settings as default_settings
@@ -19,6 +19,9 @@ from .web import HTTPError, Request, Response, json_response
 
 LOGGER = logging.getLogger("kind_knight_framework.app")
 MAX_BODY_BYTES = 1024 * 1024
+
+ErrorHandler = Callable[[Request, HTTPError], Response]
+Migration = Callable[[Any], None]
 
 
 async def _read_body(
@@ -50,6 +53,8 @@ class App:
         health: Health | bool | None = True,
         request_logger: RequestLogger | None = None,
         security: Security | SecurityConfig | bool | None = None,
+        error_handler: ErrorHandler | None = None,
+        migrations: Mapping[int, Migration] | None = None,
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -81,10 +86,12 @@ class App:
                 SecurityConfig.from_env(self.settings.csp_enabled)
             )
         self.request_logger = request_logger
+        self.error_handler = error_handler
+        self.migrations = migrations
         self.session_store = None
 
         if initialize_db:
-            database.init_db()
+            database.init_db(extra_migrations=migrations)
 
     async def _lifespan(self, receive: Callable, send: Callable) -> None:
         while True:
@@ -140,11 +147,11 @@ class App:
                 else:
                     response = await dispatch(request)
         except HTTPError as exc:
-            response = error_response(exc)
+            response = self._error_response(request, exc)
         except Exception:
             LOGGER.exception("Unhandled error while processing %s", scope.get("path"))
-            response = json_response(
-                {"detail": "Internal server error"}, status=500
+            response = self._error_response(
+                request, HTTPError(500, "Internal server error")
             )
 
         if request is not None:
@@ -158,6 +165,16 @@ class App:
                 )
 
         await self._send(send, response, request)
+
+    def _error_response(
+        self, request: Request | None, exc: HTTPError
+    ) -> Response:
+        if self.error_handler is not None and request is not None:
+            try:
+                return self.error_handler(request, exc)
+            except Exception:
+                LOGGER.exception("Error handler failed for %s", request.path)
+        return error_response(exc)
 
     async def _send(
         self, send: Callable, response: Response, request: Request | None
@@ -194,6 +211,8 @@ def make_app(
     health: Health | bool | None = True,
     request_logger: RequestLogger | None = None,
     security: Security | SecurityConfig | bool | None = None,
+    error_handler: ErrorHandler | None = None,
+    migrations: Mapping[int, Migration] | None = None,
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -206,6 +225,8 @@ def make_app(
         health=health,
         request_logger=request_logger,
         security=security,
+        error_handler=error_handler,
+        migrations=migrations,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

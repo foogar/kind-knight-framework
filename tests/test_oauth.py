@@ -148,6 +148,46 @@ def test_link_conflict_returns_409(test_settings):
     assert first != second
 
 
+def test_safe_next_only_local_paths():
+    for value in ("/join/abc", "/#/list/2", "/path?x=1"):
+        assert oauth._safe_next(value) == value
+    for value in (None, "", "https://evil.example", "//evil.example", "/\\evil", "/a\nb"):
+        assert oauth._safe_next(value) == "/"
+
+
+async def test_login_and_callback_honour_next(test_settings, monkeypatch):
+    provider = FakeProvider()
+    monkeypatch.setattr(oauth, "get_provider", lambda name: provider)
+
+    login_request = make_request(
+        path="/auth/fake/login",
+        params={"provider": "fake"},
+        query={"next": ["/join/token-1"]},
+        state={"settings": test_settings},
+    )
+    login_response = await oauth.login(login_request)
+    cookies: dict[str, str] = {}
+    for raw in login_response.cookies:
+        pair = raw.split(";", 1)[0]
+        name, value = pair.split("=", 1)
+        cookies[name] = value
+    assert oauth.NEXT_COOKIE in cookies
+
+    callback_request = make_request(
+        path="/auth/fake/callback",
+        params={"provider": "fake"},
+        query={"code": ["code-1"], "state": [cookies[oauth.STATE_COOKIE]]},
+        cookies=cookies,
+        state={"settings": test_settings},
+    )
+    callback_response = await oauth.callback(callback_request)
+    assert callback_response.headers["Location"] == "/join/token-1"
+    assert any(
+        cookie.startswith(f"{oauth.NEXT_COOKIE}=") and "Max-Age=0" in cookie
+        for cookie in callback_response.cookies
+    )
+
+
 async def test_login_and_callback_flow(test_settings, monkeypatch):
     provider = FakeProvider()
     monkeypatch.setattr(oauth, "get_provider", lambda name: provider)

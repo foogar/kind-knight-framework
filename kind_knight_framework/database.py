@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 from .config import settings
 
@@ -243,10 +243,30 @@ def _rebuild_users(conn: sqlite3.Connection, old_info: dict[str, sqlite3.Row]) -
         conn.execute("PRAGMA foreign_keys=ON")
 
 
-def init_db() -> int:
-    """Create or migrate the schema.  Returns the schema version."""
+def init_db(
+    extra_migrations: Mapping[int, Callable[[sqlite3.Connection], None]] | None = None,
+) -> int:
+    """Create or migrate the schema.  Returns the resulting schema version.
+
+    The framework owns versions up to ``SCHEMA_VERSION``. Applications can add
+    migrations above that number; each runs once in its own transaction and the
+    resulting version is stored in the same ``PRAGMA user_version`` counter.
+    """
+
+    extras = dict(extra_migrations or {})
+    for target in extras:
+        if (
+            not isinstance(target, int)
+            or isinstance(target, bool)
+            or target <= SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "extra_migrations keys must be integers above "
+                f"SCHEMA_VERSION ({SCHEMA_VERSION})"
+            )
 
     with connection() as conn:
+        current = int(conn.execute("PRAGMA user_version").fetchone()[0])
         old_info = _table_info(conn, "users")
         if not old_info:
             conn.execute(USERS_SCHEMA)
@@ -260,8 +280,28 @@ def init_db() -> int:
         conn.execute(SESSIONS_SCHEMA)
         for statement in INDEXES:
             conn.execute(statement)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-        return SCHEMA_VERSION
+
+        # Never move the version backwards: an app migration above the
+        # framework's version must survive a restart.
+        if current < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+
+        for target in sorted(extras):
+            if target <= version:
+                continue
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                extras[target](conn)
+                # PRAGMA cannot be parameterised; target is a validated int.
+                conn.execute(f"PRAGMA user_version={int(target)}")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            version = target
+
+        return version
 
 
 # User helpers

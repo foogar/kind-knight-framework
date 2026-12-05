@@ -7,12 +7,20 @@ import hashlib
 import hmac
 import secrets
 from typing import Any
+from urllib.parse import urlsplit
 
 from .. import database
 from ..config import settings
 from ..router import route
 from ..web import HTTPError, Request, Response, json_response, redirect
-from . import end_session, require_csrf, session_user_id, start_session
+from . import (
+    end_session,
+    require_csrf,
+    session_user_id,
+    sign_json,
+    start_session,
+    unsign_json,
+)
 from .providers import (
     OAuthIdentity,
     OAuthNotConfigured,
@@ -24,6 +32,7 @@ from .providers import (
 STATE_COOKIE = "kk_oauth_state"
 VERIFIER_COOKIE = "kk_oauth_verifier"
 INTENT_COOKIE = "kk_oauth_intent"
+NEXT_COOKIE = "kk_oauth_next"
 COOKIE_TTL = 600
 _prefix = "/auth"
 
@@ -53,6 +62,26 @@ def _redirect_uri(request: Request, provider_name: str, configured: str) -> str:
     return configured or f"{_base_url(request)}{_prefix}/{provider_name}/callback"
 
 
+def _safe_next(value: str | None) -> str:
+    """Only allow a local absolute path as a post-login destination.
+
+    Rejects scheme-relative URLs, backslashes and control characters so an
+    invite or login link cannot become an open redirect.
+    """
+
+    if not value:
+        return "/"
+    value = value.strip()
+    if not value.startswith("/") or value.startswith("//"):
+        return "/"
+    if "\\" in value or any(ord(char) < 32 for char in value):
+        return "/"
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc:
+        return "/"
+    return value
+
+
 def _set_oauth_cookie(
     response: Response, name: str, value: str, *, secure: bool
 ) -> None:
@@ -70,7 +99,7 @@ def _clear_oauth_cookies(
     response: Response, request: Request | None = None
 ) -> None:
     config = request.state.get("settings", settings) if request is not None else settings
-    for name in (STATE_COOKIE, VERIFIER_COOKIE, INTENT_COOKIE):
+    for name in (STATE_COOKIE, VERIFIER_COOKIE, INTENT_COOKIE, NEXT_COOKIE):
         response.delete_cookie(
             name, path=_prefix, secure=config.session_cookie_secure
         )
@@ -99,6 +128,7 @@ async def login(request: Request) -> Response:
     verifier = make_verifier()
     challenge = make_challenge(verifier) if provider.supports_pkce else ""
     redirect_uri = _redirect_uri(request, name, provider.config.redirect_uri)
+    next_url = _safe_next(request.query_one("next"))
     intent = (
         "link"
         if request.query_one("link") in {"1", "true", "yes"}
@@ -112,6 +142,15 @@ async def login(request: Request) -> Response:
     if provider.supports_pkce:
         _set_oauth_cookie(response, VERIFIER_COOKIE, verifier, secure=secure)
     _set_oauth_cookie(response, INTENT_COOKIE, intent, secure=secure)
+    if next_url != "/":
+        _set_oauth_cookie(
+            response,
+            NEXT_COOKIE,
+            sign_json({"next": next_url}, config=config),
+            secure=secure,
+        )
+    else:
+        response.delete_cookie(NEXT_COOKIE, path=_prefix, secure=secure)
     return response
 
 
@@ -208,8 +247,16 @@ async def callback(request: Request) -> Response:
         raise HTTPError(400, "OAuth token exchange failed") from exc
     user_id = _resolve_user(request, provider, identity)
 
+    raw_next = request.cookies.get(NEXT_COOKIE, "")
+    next_payload = (
+        unsign_json(raw_next, config=request.state.get("settings"))
+        if raw_next
+        else None
+    )
+    next_url = _safe_next(next_payload.get("next") if next_payload else "")
+
     epoch = database.session_epoch(user_id) or 0
-    response = redirect("/")
+    response = redirect(next_url)
     start_session(
         response,
         user_id,
