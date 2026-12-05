@@ -1,0 +1,192 @@
+"""ASGI application pipeline: sessions, rate limiting, routing, errors."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from typing import Any, Awaitable, Callable
+
+from . import auth, database, ratelimit
+from .config import Settings, settings as default_settings
+from .cors import Cors, CorsConfig
+from .health import Health
+from .logger import RequestLogger
+from .router import dispatch, websocket_dispatch
+from .static import serve_static
+from .web import HTTPError, Request, Response, json_response
+
+LOGGER = logging.getLogger("kind_knight_framework.app")
+MAX_BODY_BYTES = 1024 * 1024
+
+
+async def _read_body(
+    receive: Callable[[], Awaitable[dict]], limit: int = MAX_BODY_BYTES
+) -> bytes:
+    body = bytearray()
+    while True:
+        event = await receive()
+        if event.get("type") == "http.disconnect":
+            raise HTTPError(499, "Client disconnected")
+        chunk = event.get("body", b"")
+        body.extend(chunk)
+        if len(body) > limit:
+            raise HTTPError(413, "Request body too large")
+        if not event.get("more_body"):
+            return bytes(body)
+
+
+def error_response(exc: HTTPError) -> Response:
+    return json_response({"detail": exc.detail}, status=exc.status, headers=exc.headers)
+
+
+class App:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        cors: Cors | CorsConfig | None = None,
+        health: Health | bool | None = True,
+        request_logger: RequestLogger | None = None,
+        static_dir: Any = None,
+        static_prefix: str = "/static",
+        initialize_db: bool = True,
+        validate_sessions: bool = True,
+        max_body_bytes: int = MAX_BODY_BYTES,
+    ) -> None:
+        self.settings = settings or default_settings
+        self.settings.validate()
+        database.configure(self.settings)
+        self.static_dir = static_dir or self.settings.static_dir
+        self.static_prefix = static_prefix.rstrip("/")
+        self.max_body_bytes = max_body_bytes
+        self.validate_sessions = validate_sessions
+
+        if isinstance(cors, CorsConfig):
+            cors = Cors(cors)
+        self.cors: Cors | None = cors
+        if health is True:
+            health = Health()
+        self.health: Health | None = health if health is not False else None
+        self.request_logger = request_logger
+        self.session_store = None
+
+        if initialize_db:
+            database.init_db()
+
+    async def _lifespan(self, receive: Callable, send: Callable) -> None:
+        while True:
+            event = await receive()
+            if event.get("type") == "lifespan.startup":
+                await send({"type": "lifespan.startup.complete"})
+            elif event.get("type") == "lifespan.shutdown":
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+
+    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope.get("type") == "lifespan":
+            await self._lifespan(receive, send)
+            return
+        if scope.get("type") == "websocket":
+            await websocket_dispatch(scope, receive, send)
+            return
+        if scope.get("type") != "http":
+            return
+
+        started = time.perf_counter()
+        request: Request | None = None
+        try:
+            body = await _read_body(receive, self.max_body_bytes)
+            request = Request.from_scope(scope, body)
+            request.state["request_id"] = (
+                request.header("x-request-id") or uuid.uuid4().hex
+            )
+            request.state["settings"] = self.settings
+            auth.load_session(request, validate_epoch=self.validate_sessions)
+
+            preflight = self.cors.preflight(request) if self.cors else None
+            if preflight is not None:
+                response = preflight
+            elif self.health is not None and request.path == self.health.path:
+                response = self.health.response(request)
+            else:
+                limited = ratelimit.check(request)
+                if limited is not None:
+                    response = limited
+                elif (
+                    self.static_prefix
+                    and request.path.startswith(self.static_prefix + "/")
+                ):
+                    relative = request.path[len(self.static_prefix) + 1 :]
+                    response = serve_static(request, relative, base_dir=self.static_dir)
+                else:
+                    response = await dispatch(request)
+        except HTTPError as exc:
+            response = error_response(exc)
+        except Exception:
+            LOGGER.exception("Unhandled error while processing %s", scope.get("path"))
+            response = json_response(
+                {"detail": "Internal server error"}, status=500
+            )
+
+        if request is not None:
+            if self.cors is not None:
+                self.cors.apply(request, response)
+            if self.request_logger is not None:
+                self.request_logger.log(
+                    request, response, (time.perf_counter() - started) * 1000
+                )
+
+        await self._send(send, response, request)
+
+    async def _send(
+        self, send: Callable, response: Response, request: Request | None
+    ) -> None:
+        headers: list[tuple[bytes, bytes]] = []
+        body = response.body
+        if request is not None and request.method == "HEAD":
+            response.headers.setdefault("Content-Length", str(len(body)))
+            body = b""
+        elif body and "content-length" not in {
+            key.lower() for key in response.headers
+        }:
+            response.headers["Content-Length"] = str(len(body))
+
+        for key, value in response.headers.items():
+            headers.append((key.lower().encode("latin-1"), value.encode("latin-1")))
+        for cookie in response.cookies:
+            headers.append((b"set-cookie", cookie.encode("latin-1")))
+
+        await send(
+            {
+                "type": "http.response.start",
+                "status": response.status,
+                "headers": headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+def make_app(
+    settings: Settings | None = None,
+    *,
+    cors: Cors | CorsConfig | None = None,
+    health: Health | bool | None = True,
+    request_logger: RequestLogger | None = None,
+    static_dir: Any = None,
+    static_prefix: str = "/static",
+    initialize_db: bool = True,
+    validate_sessions: bool = True,
+    **kwargs: Any,
+) -> App:
+    return App(
+        settings,
+        cors=cors,
+        health=health,
+        request_logger=request_logger,
+        static_dir=static_dir,
+        static_prefix=static_prefix,
+        initialize_db=initialize_db,
+        validate_sessions=validate_sessions,
+        **kwargs,
+    )

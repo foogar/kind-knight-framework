@@ -1,35 +1,42 @@
-"""Static file serving with caching."""
+"""Static file serving with ETag caching."""
 
 from __future__ import annotations
 
 import hashlib
 import mimetypes
-import re
 from pathlib import Path
-from typing import Tuple, Optional
+from typing import Optional, Tuple
 
 from .config import settings
-from .web import Request, Response, HTTPError
+from .web import HTTPError, Request, Response
 
-STATIC_DIR = settings.base_dir / "static"
+STATIC_DIR = settings.static_dir
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
     ".json": "application/json",
     ".webmanifest": "application/manifest+json",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
 }
 
 _static_cache: dict[str, Tuple[int, int, bytes, str]] = {}
 
 
-def _read_static(relative: str) -> Optional[Tuple[bytes, str, str]]:
-    base = STATIC_DIR.resolve()
+def _read_static(
+    relative: str, base_dir: Path | None = None
+) -> Optional[Tuple[bytes, str, str]]:
+    base = (base_dir or settings.static_dir).resolve()
     try:
         target = (base / relative).resolve()
     except OSError:
@@ -53,9 +60,13 @@ def _read_static(relative: str) -> Optional[Tuple[bytes, str, str]]:
 
 
 def serve_static(
-    request: Request, relative: str, cache_control: str = "public, max-age=86400"
+    request: Request,
+    relative: str,
+    cache_control: str = "public, max-age=86400",
+    *,
+    base_dir: Path | None = None,
 ) -> Response:
-    found = _read_static(relative)
+    found = _read_static(relative, base_dir)
     if found is None:
         raise HTTPError(404, "Not found")
     data, content_type, etag = found
@@ -70,3 +81,7 @@ def serve_static(
             "Cache-Control": cache_control,
         },
     )
+
+
+def clear_static_cache() -> None:
+    _static_cache.clear()

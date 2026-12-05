@@ -65,16 +65,17 @@ def _identity(request: Request) -> str:
 
 
 def check(request: Request) -> Optional[Response]:
-    if not settings.rate_limit_enabled:
+    config = request.state.get("settings", settings)
+    if not config.rate_limit_enabled:
         return None
     if request.path.startswith(AUTH_PREFIX):
         tier = "auth"
-        limit = settings.rate_limit_auth_requests
-        window = settings.rate_limit_auth_window
+        limit = config.rate_limit_auth_requests
+        window = config.rate_limit_auth_window
     else:
         tier = "general"
-        limit = settings.rate_limit_requests
-        window = settings.rate_limit_window
+        limit = config.rate_limit_requests
+        window = config.rate_limit_window
     allowed, retry_after = limiter.check(tier, _identity(request), limit, window)
     request.state["ratelimit_limit"] = limit
     if allowed:

@@ -1,0 +1,300 @@
+"""OAuth login, linking, and logout routes."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import secrets
+from typing import Any
+
+from .. import database
+from ..config import settings
+from ..router import route
+from ..web import HTTPError, Request, Response, json_response, redirect
+from . import end_session, require_csrf, session_user_id, start_session
+from .providers import (
+    OAuthIdentity,
+    OAuthNotConfigured,
+    available_providers,
+    get_provider,
+    provider_names,
+)
+
+STATE_COOKIE = "kk_oauth_state"
+VERIFIER_COOKIE = "kk_oauth_verifier"
+INTENT_COOKIE = "kk_oauth_intent"
+COOKIE_TTL = 600
+_prefix = "/auth"
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def make_verifier() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def make_challenge(verifier: str) -> str:
+    return _b64(hashlib.sha256(verifier.encode("ascii")).digest())
+
+
+def _base_url(request: Request) -> str:
+    config = request.state.get("settings", settings)
+    if config.public_base_url:
+        return config.public_base_url.rstrip("/")
+    scheme = request.header("x-forwarded-proto") or request.scheme
+    host = request.header("x-forwarded-host") or request.host
+    return f"{scheme}://{host}"
+
+
+def _redirect_uri(request: Request, provider_name: str, configured: str) -> str:
+    return configured or f"{_base_url(request)}{_prefix}/{provider_name}/callback"
+
+
+def _set_oauth_cookie(
+    response: Response, name: str, value: str, *, secure: bool
+) -> None:
+    response.set_cookie(
+        name,
+        value,
+        max_age=COOKIE_TTL,
+        path=_prefix,
+        secure=secure,
+        same_site="Lax",
+    )
+
+
+def _clear_oauth_cookies(
+    response: Response, request: Request | None = None
+) -> None:
+    config = request.state.get("settings", settings) if request is not None else settings
+    for name in (STATE_COOKIE, VERIFIER_COOKIE, INTENT_COOKIE):
+        response.delete_cookie(
+            name, path=_prefix, secure=config.session_cookie_secure
+        )
+
+
+def _provider_or_404(name: str):
+    try:
+        return get_provider(name)
+    except OAuthNotConfigured as exc:
+        raise HTTPError(404, str(exc)) from exc
+
+
+async def providers_handler(request: Request) -> Response:
+    return json_response(
+        {
+            "providers": available_providers(_base_url(request)),
+            "known": provider_names(),
+        }
+    )
+
+
+async def login(request: Request) -> Response:
+    name = request.params["provider"].lower()
+    provider = _provider_or_404(name)
+    state = secrets.token_urlsafe(24)
+    verifier = make_verifier()
+    challenge = make_challenge(verifier) if provider.supports_pkce else ""
+    redirect_uri = _redirect_uri(request, name, provider.config.redirect_uri)
+    intent = (
+        "link"
+        if request.query_one("link") in {"1", "true", "yes"}
+        and session_user_id(request) is not None
+        else "login"
+    )
+    response = redirect(provider.authorize_url(state, challenge, redirect_uri))
+    config = request.state.get("settings", settings)
+    secure = config.session_cookie_secure
+    _set_oauth_cookie(response, STATE_COOKIE, state, secure=secure)
+    if provider.supports_pkce:
+        _set_oauth_cookie(response, VERIFIER_COOKIE, verifier, secure=secure)
+    _set_oauth_cookie(response, INTENT_COOKIE, intent, secure=secure)
+    return response
+
+
+def _resolve_user(
+    request: Request, provider: Any, identity: OAuthIdentity
+) -> int:
+    intent = request.cookies.get(INTENT_COOKIE, "login")
+    if intent == "link":
+        uid = session_user_id(request)
+        if uid is None:
+            raise HTTPError(401, "Sign in before linking an account")
+        existing = database.find_oauth_account(identity.provider, identity.subject)
+        if existing and int(existing["user_id"]) != uid:
+            raise HTTPError(
+                409, "That provider account is already linked to another user"
+            )
+        try:
+            database.link_account(uid, identity)
+        except database.OAuthAccountConflict as exc:
+            raise HTTPError(409, str(exc)) from exc
+        return uid
+
+    account = database.find_oauth_account(identity.provider, identity.subject)
+    if account:
+        database.touch_oauth_login(account["id"])
+        database.link_account(int(account["user_id"]), identity)
+        return int(account["user_id"])
+
+    # Auto-link only when the provider asserts a verified email and the app
+    # trusts that provider for email-based linking.
+    if (
+        identity.email
+        and identity.email_verified
+        and provider.config.trust_email
+    ):
+        user = database.user_by_verified_email(identity.email)
+        if user:
+            try:
+                database.link_account(int(user["id"]), identity)
+            except database.OAuthAccountConflict as exc:
+                raise HTTPError(409, str(exc)) from exc
+            return int(user["id"])
+
+    canonical_email = (
+        identity.email
+        if identity.email and identity.email_verified
+        else None
+    )
+    # If this email already belongs to another account and the provider is not
+    # trusted for auto-linking, start a separate account rather than silently
+    # attaching to the existing one.
+    if canonical_email and database.user_by_verified_email(canonical_email):
+        canonical_email = None
+    uid = database.create_user(canonical_email, identity.name)
+    try:
+        database.link_account(uid, identity)
+    except database.OAuthAccountConflict as exc:
+        # Another request created the identity between our lookup and insert.
+        existing = database.find_oauth_account(identity.provider, identity.subject)
+        if existing:
+            return int(existing["user_id"])
+        raise HTTPError(409, str(exc)) from exc
+    return uid
+
+
+async def callback(request: Request) -> Response:
+    name = request.params["provider"].lower()
+    provider = _provider_or_404(name)
+
+    error = request.query_one("error")
+    if error:
+        detail = request.query_one("error_description") or error
+        raise HTTPError(400, f"OAuth provider returned an error: {detail}")
+
+    state = request.query_one("state")
+    expected_state = request.cookies.get(STATE_COOKIE, "")
+    if (
+        not state
+        or not expected_state
+        or not hmac.compare_digest(state, expected_state)
+    ):
+        raise HTTPError(400, "Invalid or missing OAuth state")
+
+    code = request.query_one("code")
+    if not code:
+        raise HTTPError(400, "Missing authorization code")
+
+    verifier = request.cookies.get(VERIFIER_COOKIE, "")
+    redirect_uri = _redirect_uri(request, name, provider.config.redirect_uri)
+    try:
+        tokens = await provider.exchange_code(code, verifier, redirect_uri)
+        identity = await provider.fetch_identity(tokens["access_token"])
+    except Exception as exc:
+        raise HTTPError(400, "OAuth token exchange failed") from exc
+    user_id = _resolve_user(request, provider, identity)
+
+    epoch = database.session_epoch(user_id) or 0
+    response = redirect("/")
+    start_session(
+        response,
+        user_id,
+        epoch=epoch,
+        config=request.state.get("settings"),
+    )
+    _clear_oauth_cookies(response, request)
+    return response
+
+
+async def logout(request: Request) -> Response:
+    if request.session:
+        require_csrf(request)
+    response = redirect("/")
+    end_session(response, request)
+    return response
+
+
+async def logout_all(request: Request) -> Response:
+    uid = session_user_id(request)
+    if uid is None:
+        raise HTTPError(401, "Not signed in")
+    require_csrf(request)
+    database.bump_session_epoch(uid)
+    from ..sessions import get_store
+
+    store = get_store()
+    if store is not None:
+        store.revoke_all(uid)
+    response = redirect("/")
+    end_session(response, request)
+    return response
+
+
+async def unlink(request: Request) -> Response:
+    uid = session_user_id(request)
+    if uid is None:
+        raise HTTPError(401, "Not signed in")
+    require_csrf(request)
+    provider = request.params["provider"].lower()
+    accounts = database.list_oauth_accounts(uid)
+    if len(accounts) <= 1:
+        raise HTTPError(400, "Cannot unlink the last login method")
+    if not database.unlink_account(uid, provider):
+        raise HTTPError(404, "That provider is not linked")
+    return redirect("/")
+
+
+async def me(request: Request) -> Response:
+    uid = session_user_id(request)
+    if uid is None:
+        raise HTTPError(401, "Not signed in")
+    user = database.get_user(uid)
+    if user is None:
+        raise HTTPError(401, "Not signed in")
+    return json_response(
+        {
+            "user": user,
+            "accounts": [
+                {
+                    "provider": account["provider"],
+                    "email": account["email"],
+                    "email_verified": bool(account["email_verified"]),
+                }
+                for account in database.list_oauth_accounts(uid)
+            ],
+        }
+    )
+
+
+def register_routes(prefix: str = "/auth") -> None:
+    """Register the OAuth routes explicitly (no import-time side effects)."""
+
+    global _prefix
+    _prefix = prefix.rstrip("/") or "/auth"
+    prefix = _prefix
+    route("GET", rf"{prefix}/providers")(providers_handler)
+    route("GET", rf"{prefix}/(?P<provider>[a-z]+)/login")(login)
+    route("GET", rf"{prefix}/(?P<provider>[a-z]+)/callback")(callback)
+    route("POST", rf"{prefix}/logout")(logout)
+    route("POST", rf"{prefix}/logout-all")(logout_all)
+    route("POST", rf"{prefix}/unlink/(?P<provider>[a-z]+)")(unlink)
+    route("GET", rf"{prefix}/me")(me)
+
+
+def install(app: Any, prefix: str = "/auth") -> None:
+    register_routes(prefix)
+    app.oauth_prefix = prefix

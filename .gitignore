@@ -4,3 +4,7 @@ __pycache__
 *.sqlite
 *.db
 *.log
+*.egg-info/
+.pytest_cache/
+build/
+dist/

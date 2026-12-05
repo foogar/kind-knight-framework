@@ -1,0 +1,181 @@
+"""OAuth identity resolution and route flow tests."""
+
+from __future__ import annotations
+
+import pytest
+
+from kind_knight_framework import database
+from kind_knight_framework.auth import oauth
+from kind_knight_framework.auth.providers import OAuthIdentity, ProviderConfig
+from kind_knight_framework.web import HTTPError, Request
+
+
+def make_request(**kwargs) -> Request:
+    return Request(
+        method=kwargs.pop("method", "GET"),
+        path=kwargs.pop("path", "/"),
+        query=kwargs.pop("query", {}),
+        headers=kwargs.pop("headers", {}),
+        cookies=kwargs.pop("cookies", {}),
+        body=kwargs.pop("body", b""),
+        client_host="127.0.0.1",
+        scheme="http",
+        **kwargs,
+    )
+
+
+class FakeProvider:
+    name = "fake"
+    supports_pkce = True
+    config = ProviderConfig(
+        client_id="id",
+        client_secret="secret",
+        redirect_uri="https://example.test/auth/fake/callback",
+        scopes=("email",),
+        trust_email=True,
+    )
+
+    def __init__(self) -> None:
+        self.identity = OAuthIdentity(
+            "fake", "subject-1", "user@example.com", True, "Test User"
+        )
+
+    def authorize_url(self, state, code_challenge="", redirect_uri=""):
+        return f"https://provider.test/authorize?state={state}"
+
+    async def exchange_code(self, code, code_verifier="", redirect_uri=""):
+        return {"access_token": "token"}
+
+    async def fetch_identity(self, access_token):
+        return self.identity
+
+
+def test_verified_email_links_multiple_providers(test_settings):
+    provider = FakeProvider()
+    request = make_request(state={"settings": test_settings})
+    first = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("fake", "subject-1", "user@example.com", True, "Test"),
+    )
+    second = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("other", "subject-2", "user@example.com", True, "Test"),
+    )
+    assert first == second
+    accounts = database.list_oauth_accounts(first)
+    assert {account["provider"] for account in accounts} == {"fake", "other"}
+
+
+def test_known_identity_returns_same_user(test_settings):
+    provider = FakeProvider()
+    request = make_request(state={"settings": test_settings})
+    first = oauth._resolve_user(request, provider, provider.identity)
+    second = oauth._resolve_user(request, provider, provider.identity)
+    assert first == second
+
+
+def test_verified_email_does_not_auto_link_for_untrusted_provider(test_settings):
+    provider = FakeProvider()
+    provider.config = ProviderConfig(
+        client_id="id",
+        client_secret="secret",
+        scopes=("email",),
+        trust_email=False,
+    )
+    request = make_request(state={"settings": test_settings})
+    first = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("fake", "subject-1", "user@example.com", True, "Test"),
+    )
+    second = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("other", "subject-2", "user@example.com", True, "Test"),
+    )
+    assert first != second
+    assert database.get_user(second)["email"] is None
+
+
+def test_unverified_email_does_not_auto_link(test_settings):
+    provider = FakeProvider()
+    request = make_request(state={"settings": test_settings})
+    first = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("fake", "subject-1", "user@example.com", True, "Test"),
+    )
+    second = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("other", "subject-2", "user@example.com", False, "Test"),
+    )
+    assert first != second
+    assert database.get_user(second)["email"] is None
+
+
+def test_explicit_link_intent(test_settings):
+    provider = FakeProvider()
+    uid = database.create_user("user@example.com", "Test")
+    request = make_request(
+        cookies={oauth.INTENT_COOKIE: "link"},
+        session={"uid": uid},
+        state={"settings": test_settings},
+    )
+    linked = oauth._resolve_user(
+        request,
+        provider,
+        OAuthIdentity("other", "subject-9", "other@example.com", True, "Other"),
+    )
+    assert linked == uid
+    assert database.find_oauth_account("other", "subject-9")["user_id"] == uid
+
+
+def test_link_conflict_returns_409(test_settings):
+    provider = FakeProvider()
+    first = oauth._resolve_user(provider=provider, request=make_request(state={"settings": test_settings}), identity=OAuthIdentity("fake", "subject-1", "a@example.com", True))
+    second = database.create_user("b@example.com", "B")
+    request = make_request(
+        cookies={oauth.INTENT_COOKIE: "link"},
+        session={"uid": second},
+        state={"settings": test_settings},
+    )
+    with pytest.raises(HTTPError) as exc:
+        oauth._resolve_user(request, provider, provider.identity)
+    assert exc.value.status == 409
+    assert first != second
+
+
+async def test_login_and_callback_flow(test_settings, monkeypatch):
+    provider = FakeProvider()
+    monkeypatch.setattr(oauth, "get_provider", lambda name: provider)
+
+    login_request = make_request(
+        path="/auth/fake/login",
+        params={"provider": "fake"},
+        state={"settings": test_settings},
+    )
+    login_response = await oauth.login(login_request)
+    assert login_response.status == 303
+    cookies: dict[str, str] = {}
+    for raw in login_response.cookies:
+        pair = raw.split(";", 1)[0]
+        name, value = pair.split("=", 1)
+        cookies[name] = value
+    state = cookies[oauth.STATE_COOKIE]
+
+    callback_request = make_request(
+        path="/auth/fake/callback",
+        params={"provider": "fake"},
+        query={"code": ["code-1"], "state": [state]},
+        cookies=cookies,
+        state={"settings": test_settings},
+    )
+    callback_response = await oauth.callback(callback_request)
+    assert callback_response.status == 303
+    assert any(
+        cookie.startswith(f"{test_settings.cookie_name}=")
+        for cookie in callback_response.cookies
+    )

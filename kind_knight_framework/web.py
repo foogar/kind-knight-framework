@@ -29,7 +29,11 @@ class Request:
         for raw_name, raw_value in scope.get("headers", []):
             name = raw_name.decode("latin-1").lower()
             value = raw_value.decode("latin-1")
-            headers[name] = f"{headers[name]}, {value}" if name in headers else value
+            if name in headers:
+                separator = "; " if name == "cookie" else ", "
+                headers[name] = f"{headers[name]}{separator}{value}"
+            else:
+                headers[name] = value
         client = scope.get("client")
         return cls(
             method=scope.get("method", "GET").upper(),
@@ -45,6 +49,18 @@ class Request:
     def header(self, name: str, default: str = "") -> str:
         return self.headers.get(name.lower(), default)
 
+    @property
+    def content_type(self) -> str:
+        return self.header("content-type").split(";", 1)[0].strip().lower()
+
+    @property
+    def host(self) -> str:
+        return self.header("host") or "localhost"
+
+    def query_one(self, name: str, default: str = "") -> str:
+        values = self.query.get(name)
+        return values[-1] if values else default
+
     def json(self) -> Any:
         if not self.body:
             raise HTTPError(400, "A JSON body is required")
@@ -53,6 +69,22 @@ class Request:
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise HTTPError(400, "Malformed JSON body") from None
 
+    def form(self) -> dict[str, str]:
+        """Parse an ``application/x-www-form-urlencoded`` body.
+
+        Only the common HTML form encoding is supported.  Multipart forms can be
+        added later without changing this API.
+        """
+
+        if self.content_type != "application/x-www-form-urlencoded":
+            raise HTTPError(415, "Unsupported form content type")
+        try:
+            text = self.body.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPError(400, "Malformed form body") from None
+        parsed = parse_qs(text, keep_blank_values=True)
+        return {key: values[-1] for key, values in parsed.items()}
+
 
 @dataclass
 class Response:
@@ -60,6 +92,23 @@ class Response:
     body: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
     cookies: list[str] = field(default_factory=list)
+
+    def header(self, name: str, default: str = "") -> str:
+        lowered = name.lower()
+        for key, value in self.headers.items():
+            if key.lower() == lowered:
+                return value
+        return default
+
+    def clone(self) -> "Response":
+        """Return an independent copy (used by the response cache)."""
+
+        return Response(
+            status=self.status,
+            body=bytes(self.body),
+            headers=dict(self.headers),
+            cookies=list(self.cookies),
+        )
 
     def set_cookie(
         self,

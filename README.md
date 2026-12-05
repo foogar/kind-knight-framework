@@ -1,59 +1,139 @@
 # Kind Knight Framework
 
-A minimal, framework‑like foundation extracted from the original **Checklist** web‑app.  It bundles the core, reusable pieces of the app – a tiny ASGI router, static file serving, signed‑cookie session & CSRF helpers, an in‑memory rate limiter, and SQLite utilities – while deliberately keeping everything framework‑agnostic.
+A minimal, framework-like foundation extracted from the original **Checklist** web-app. It bundles a tiny ASGI router, static file serving, signed-cookie sessions and CSRF helpers, an in-memory rate limiter, SQLite utilities, and a small application pipeline while deliberately staying framework-agnostic.
 
 ## Quick start
 
 ```bash
-# clone the framework
 git clone https://github.com/foogar/kind-knight-framework.git
 cd kind-knight-framework
 
 # install as a local editable package
 pip install -e .
+```
 
-# create a new app that uses it
-mkdir myapp && cd myapp
-pip install -e ../kind-knight-framework
+```python
+# myapp/main.py
+from kind_knight_framework import Request, Response, json_response, make_app, route
 
-# minimal ASGI app (myapp/main.py)
-from kind_knight_framework.router import route, dispatch
-from kind_knight_framework.web import Request, Response, json_response
 
 @route("GET", r"/hello")
 async def hello(request: Request) -> Response:
     return json_response({"msg": "hello"})
 
-async def app(scope, receive, send):
-    if scope["type"] != "http":
-        return
-    body = b""
-    while True:
-        event = await receive()
-        body += event.get("body", b"")
-        if not event.get("more_body"):
-            break
-    request = Request.from_scope(scope, body)
-    response = await dispatch(request)
-    await send({"type": "http.response.start", "status": response.status, "headers": [(k.encode(), v.encode()) for k, v in response.headers.items()]})
-    await send({"type": "http.response.body", "body": response.body})
+
+app = make_app()
 ```
 
-Run with `uvicorn myapp:app`.
+```bash
+# SESSION_SECRET is required in production; DEV_AUTH_ENABLED=1 is for local use.
+export SESSION_SECRET="replace-with-a-long-random-value"
+uvicorn myapp:app
+```
+
+`make_app()` wires together body reading, session loading, rate limiting, static files (`/static/...`), the health check (`/health`), error responses, and the router. CORS and request logging are enabled when configured. Pass a `Settings` object (or keyword arguments) to customise it.
 
 ## Features
 
-* **Router** – register routes with a decorator; dispatch handles path matching and method filtering.
-* **Static** – serve files from a `static` directory with ETag support and in‑memory caching.
-* **Auth** – signed‑cookie sessions, CSRF validation, origin checks – no server‑side store.
-* **Rate limit** – sliding‑window per‑user/IP limiter.
-* **SQLite** – connection helpers, pragma settings, and migration helper.
-* **Web primitives** – `Request`, `Response`, `HTTPError`, `json_response`, etc.
+- **Router** – decorator-based HTTP routing, path parameters, 405 responses, and a small WebSocket router.
+- **Static** – serve files from the app's `static` directory with ETag support and in-memory caching.
+- **Auth** – signed-cookie sessions, CSRF validation (header, form field, or JSON field), and epoch-based revocation.
+- **Rate limit** – sliding-window per-user/IP limiter.
+- **SQLite** – connection helpers, pragma settings, schema migrations, users, and OAuth account storage.
+- **Web primitives** – `Request`, `Response`, `HTTPError`, `json_response`, etc.
+
+## Configuration
+
+Settings come from environment variables (a `.env` in the app directory is also read). The most useful ones:
+
+| Variable | Purpose |
+|---|---|
+| `SESSION_SECRET` | HMAC key for session cookies. Required unless `DEV_AUTH_ENABLED=1`. |
+| `DATABASE_PATH` | SQLite file (default: `app.db` in the app directory). |
+| `PUBLIC_BASE_URL` | Absolute base URL used for OAuth redirects. |
+| `SESSION_COOKIE_SECURE` | Set to `1` behind HTTPS. |
+| `SESSION_COOKIE_SAMESITE` | `Lax` (default), `Strict`, or `None` for credentialed cross-site apps. |
+| `SESSION_MAX_AGE` | Session lifetime in seconds (default 14 days). |
+| `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW` | Rate-limit controls. |
+| `STATIC_DIR`, `TEMPLATES_DIR` | App-relative asset directories. |
+
+## Optional features
+
+Only features with third-party dependencies need an extra. Optional modules are imported on demand; if a dependency is missing you get a clear error when the feature is used.
+
+| Feature | Extra | Usage |
+|---|---|---|
+| OAuth (Google, GitHub, Facebook, Azure) | `oauth` (`pip install .[oauth]`) | See below. |
+| OIDC `id_token` verification | `oauth-oidc` (`pip install .[oauth-oidc]`) | `provider.verify_id_token(token, nonce=...)` |
+| Templating (Jinja2) | `templating` (`pip install .[templating]`) | `TemplateEngine(...).render("page.html", request=request)` |
+| WebSocket support | none (server-provided) | `@websocket(r"/ws")`; uvicorn handles the transport. |
+| CORS | none | `make_app(cors=CorsConfig.from_env())` |
+| Response caching | none | `@cached(ttl=60)` |
+| Logging hooks | none | `make_app(request_logger=RequestLogger())` |
+| Health check | none | Enabled by default; `make_app(health=False)` to disable. |
+| Server-side sessions | none | `sessions.install(app)` for per-device revocation. |
+
+### OAuth
+
+```bash
+pip install .[oauth]
+export OAUTH_GOOGLE_CLIENT_ID="..."
+export OAUTH_GOOGLE_CLIENT_SECRET="..."
+export OAUTH_FACEBOOK_CLIENT_ID="..."
+export OAUTH_FACEBOOK_CLIENT_SECRET="..."
+export PUBLIC_BASE_URL="https://example.com"
+```
+
+```python
+from kind_knight_framework import make_app
+from kind_knight_framework.auth.oauth import install as install_oauth
+
+app = make_app()
+install_oauth(app)  # registers /auth/<provider>/login and callback routes
+```
+
+Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default.
+
+Optional OIDC `id_token` verification is available through the `oauth-oidc` extra.
+
+### WebSockets
+
+```python
+from kind_knight_framework import websocket
+
+@websocket(r"/ws/(?P<room>\w+)")
+async def room(ws):
+    await ws.accept()
+    await ws.send_json({"room": ws.params["room"]})
+```
+
+### Templates and CSRF
+
+```python
+from kind_knight_framework.templates import TemplateEngine
+
+templates = TemplateEngine("templates")
+
+@route("GET", r"/form")
+async def form(request):
+    return templates.render("form.html", request=request)
+```
+
+`csrf_field()` is available inside templates and renders a hidden input using the session token. `require_csrf(request)` accepts the token from `X-CSRF-Token`, a form field, or a JSON field.
+
+### CORS
+
+```python
+from kind_knight_framework import make_app
+from kind_knight_framework.cors import CorsConfig
+
+app = make_app(cors=CorsConfig(allow_origins=("https://app.example",), allow_credentials=True))
+```
 
 ## Extending
 
-Add your own modules (e.g., database models, business logic) on top of this foundation.  The framework is intentionally lightweight so you can drop in any async framework (FastAPI, Starlette, plain ASGI, etc.) if you prefer.
+Add your own modules (database models, business logic, routes) on top of this foundation. The framework stays lightweight so you can also drop in any async framework if you prefer.
 
 ## License
 
-MIT – see the original project’s LICENSE for details.
+MIT – see the LICENSE file in this repository for details.

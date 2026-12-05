@@ -1,11 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "kind-knight-framework"
-version = "0.1.0"
-description = "A lightweight framework extracted from the Checklist web‑app, providing router, static serving, auth, rate limiting, and SQLite utilities."
+version = "0.2.0"
+description = "A lightweight ASGI framework: router, static serving, auth, rate limiting, and SQLite utilities."
 readme = "README.md"
-authors = [{name = "Your Name", email = "you@example.com"}]
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Foogar" }]
 dependencies = []
 
 [project.optional-dependencies]
-# Add optional dependencies if needed
+oauth = ["httpx>=0.27"]
+oauth-oidc = ["httpx>=0.27", "pyjwt[crypto]>=2.8"]
+templating = ["jinja2>=3.1"]
+test = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27", "jinja2>=3.1"]
+
+[tool.setuptools.packages.find]
+include = ["kind_knight_framework*"]
+
+[tool.setuptools.package-data]
+kind_knight_framework = ["py.typed"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

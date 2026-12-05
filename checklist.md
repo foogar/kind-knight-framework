@@ -1,0 +1,104 @@
+# Feature Implementation Checklist
+
+## 0. Prerequisites — done
+- [x] Installable `kind_knight_framework/` package layout.
+- [x] `[build-system]`, package discovery, extras, and `py.typed`.
+- [x] `auth.start_session` expiry fixed (`session_max_age`, optional `ttl`).
+- [x] `SESSION_SECRET` validated by `make_app()` (dev escape: `DEV_AUTH_ENABLED=1`).
+- [x] App pipeline: body limit, sessions, rate limit, static, health, errors, CORS, logging.
+- [x] Existing tests made runnable; `run_test.py` is a working smoke test.
+
+## 1. Optional feature mechanism — done
+- [x] Removed the `optional.json` import-time loader.
+- [x] Optional modules are lazy (`__getattr__` + `TYPE_CHECKING` hints).
+- [x] Features expose explicit `install(app)` / `register_routes()` entrypoints.
+- [x] Submodule access works (`kkf.cors`, `kkf.templates`, `kkf.sessions`).
+
+## 2. Dependency management — done
+- [x] `oauth = ["httpx"]` (pure Python).
+- [x] `oauth-oidc = ["httpx", "pyjwt[crypto]"]` (extra reserved for JWT verification).
+- [x] `templating = ["jinja2"]`.
+- [x] CORS, logger, health, cache, sessions use only the standard library.
+- [x] `websockets` is not a runtime dependency (the ASGI server owns transport).
+- [x] README documents installation and usage.
+
+## 3. ASGI dispatch / WebSocket — done
+- [x] `dispatch()` remains HTTP-only; the app switches on `scope["type"]`.
+- [x] `router.websocket()` + `websocket_dispatch()` with connect/receive/close.
+- [x] Path params, headers, cookies, and best-effort session loading at handshake.
+- [x] Tests use a direct ASGI harness; HTTP tests still pass.
+
+## 4. Configuration — done
+- [x] `Settings` can be passed to `make_app()`; env vars are defaults.
+- [x] App-relative `STATIC_DIR` / `TEMPLATES_DIR`.
+- [x] `ProviderConfig` per OAuth provider (`OAUTH_<PROVIDER>_*`).
+- [x] `CorsConfig.from_env()` and `TemplateEngine(directory, ...)`.
+- [x] Provider-specific fields removed from core settings/schema.
+
+## 5. OAuth — done (except optional OIDC)
+- [x] `httpx` + PKCE; userinfo-based identity; no default `id_token` parsing.
+- [x] Independent random `state` + verifier in short-lived HttpOnly cookies.
+- [x] Callback verifies state, exchanges code, resolves user, starts session.
+- [x] `users` + `oauth_accounts(provider, subject)`; session stores only `users.id`.
+- [x] Resolution order: known identity → explicit link → verified-email auto-link → create.
+- [x] Per-provider `trust_email`; Google/Azure on, GitHub/Facebook off by default.
+- [x] Explicit link/unlink; unlink refuses the last login method; conflict → 409.
+- [x] Migration from `google_sub`; nullable email; lowercase matching.
+- [x] Race handling on `(provider, subject)`; `IntegrityError` re-resolution.
+- [x] Provider adapters: Google, GitHub, Facebook, Azure.
+- [x] Invite matching helper uses all verified emails (`pending_invites`).
+- [x] Epoch-based revocation (`session_epoch`) by default.
+- [x] Opt-in server-side session table (`sessions.install(app)`).
+- [x] `/auth/<provider>/login|callback`, `/auth/logout`, `/auth/logout-all`,
+      `/auth/unlink/<provider>`, `/auth/me`, `/auth/providers`.
+- [x] Optional `oauth-oidc` helper (`provider.verify_id_token(token, nonce=...)`);
+      the default callback still uses userinfo.
+- [ ] Optional provider token revocation hook (only if refresh tokens are stored).
+
+## 5a. Mobile / PWA — done (app-side items noted)
+- [x] Top-level redirect flow; no popups/WebViews in the framework.
+- [x] Absolute HTTPS redirect URI from `PUBLIC_BASE_URL`; exact-match helper.
+- [x] Short-lived (10 min) `state` cookie with error responses.
+- [x] `Secure` + `__Host-` prefix when secure; `SameSite=Lax` default.
+- [ ] Service-worker cache exclusions (`/auth/*`) are the app's responsibility.
+- [x] Credentialed cross-site cookies configurable via `SESSION_COOKIE_SAMESITE`;
+      CORS still requires an explicit origin (documented).
+
+## 6. Templating + CSRF — done
+- [x] `Request.form()` parses `application/x-www-form-urlencoded`.
+- [x] `require_csrf` accepts header, form field, or JSON field.
+- [x] `TemplateEngine.render()` returns a `Response`; autoescape on.
+- [x] `csrf_field()` template global and `csrf_token` context value.
+
+## 7. CORS — done
+- [x] Preflight handling and actual-response headers.
+- [x] Explicit-origin echo with credentials; `Vary: Origin`.
+- [x] `X-CSRF-Token` allowed by default.
+- [x] Config via `CorsConfig` / `CorsConfig.from_env()`.
+
+## 8. Response caching — done
+- [x] Opt-in `@cached` decorator, stdlib TTL cache.
+- [x] Clones responses (HEAD/body mutations do not leak).
+- [x] Key includes method, path, query, identity, and `Accept`.
+- [x] Skips `Set-Cookie` and `Cache-Control: no-store` responses.
+- [ ] Invalidation API beyond `clear()` (per-key/pattern) if needed later.
+
+## 9. Logging — done
+- [x] Pipeline request logging (request id, method, path, status, duration).
+- [x] Plain and JSON formatters; no cookies/tokens logged.
+
+## 10. Health — done
+- [x] Explicit `Health` install through `make_app(health=...)`.
+- [x] Optional database connectivity check; 503 when degraded.
+
+## 11. Testing & deployment — done
+- [x] Isolated tests for router, app pipeline, auth, OAuth, CORS, cache,
+      templates, health, logging, sessions, and migration.
+- [x] Tests pass without optional deps (templating skips if Jinja2 is absent).
+- [x] CI matrix installs core plus each extra.
+- [ ] Add a test for real provider HTTP calls (mock transport) if desired.
+
+## 12. Documentation & license — done
+- [x] README covers configuration, optional features, OAuth linking, templates,
+      CORS, WebSockets, sessions, and caching.
+- [x] LICENSE copyright holder confirmed: Foogar.
