@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kind-knight-framework"
-version = "0.2.1"
+dynamic = ["version"]
 description = "A lightweight ASGI framework: router, static serving, auth, rate limiting, and SQLite utilities."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,9 @@ oauth = ["httpx>=0.27"]
 oauth-oidc = ["httpx>=0.27", "pyjwt[crypto]>=2.8"]
 templating = ["jinja2>=3.1"]
 test = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27", "jinja2>=3.1"]
+
+[tool.setuptools.dynamic]
+version = { attr = "kind_knight_framework._version.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["kind_knight_framework*"]

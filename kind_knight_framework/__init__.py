@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
-__version__ = "0.2.1"
+from ._version import __version__
 
 from ._lazy import MissingOptionalDependency
 from .app import App, make_app

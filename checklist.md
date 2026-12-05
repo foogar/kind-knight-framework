@@ -106,6 +106,12 @@
 - [x] CI matrix installs core plus each extra.
 - [ ] Add a test for real provider HTTP calls (mock transport) if desired.
 
+## 11a. Versioning — done
+- [x] SemVer + PEP 440 pre-release scheme (`0.3.0a1`, `0.3.0b1`, `0.3.0rc1`, `0.3.0`).
+- [x] Single source of truth in `kind_knight_framework/_version.py`.
+- [x] `pyproject.toml` reads the version dynamically.
+- [x] README documents pre-release installation.
+
 ## 12. Documentation & license — done
 - [x] README covers configuration, optional features, OAuth linking, templates,
       CORS, WebSockets, sessions, and caching.

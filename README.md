@@ -162,6 +162,23 @@ app = make_app(
 
 With `use_nonce=True`, `request.state["csp_nonce"]` is available before handlers run; `TemplateEngine` also exposes it as `csp_nonce` in template context. Set `CSP_POLICY` to use an existing raw policy instead, and `CSP_REPORT_ONLY=1` to roll out without enforcing.
 
+## Versioning
+
+Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
+
+- `0.3.0a1` — alpha/testing
+- `0.3.0b1` — beta
+- `0.3.0rc1` — release candidate
+- `0.3.0` — stable
+- `0.3.1` — patch
+- `0.4.0` — next minor feature set
+
+The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
+
+```bash
+pip install --pre kind-knight-framework==0.3.0a1
+```
+
 ## Extending
 
 Add your own modules (database models, business logic, routes) on top of this foundation. The framework stays lightweight so you can also drop in any async framework if you prefer.
