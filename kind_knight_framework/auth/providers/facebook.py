@@ -25,14 +25,15 @@ class FacebookProvider(OAuthProvider):
             raise ValueError("Facebook userinfo response is missing 'id'")
         picture = data.get("picture") or {}
         avatar = (picture.get("data") or {}).get("url") if isinstance(picture, dict) else None
+        email = data.get("email")
         return OAuthIdentity(
             provider=self.name,
             subject=subject,
-            email=data.get("email"),
-            # Facebook only returns an email for accounts that have one, but it
-            # does not expose an explicit verification flag.  Treat it as
-            # unverified for auto-linking unless the app opts in.
-            email_verified=False,
+            email=email,
+            # Facebook does not expose a verification flag. Treat the email as
+            # verified for linking only when the application explicitly opts
+            # into trusting Facebook for email-based account matching.
+            email_verified=bool(email and self.config.trust_email),
             name=data.get("name"),
             avatar_url=avatar,
         )

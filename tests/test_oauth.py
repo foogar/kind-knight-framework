@@ -148,6 +148,32 @@ def test_link_conflict_returns_409(test_settings):
     assert first != second
 
 
+def test_facebook_email_trust_is_opt_in():
+    from kind_knight_framework.auth.providers.facebook import FacebookProvider
+
+    untrusted = FacebookProvider(
+        ProviderConfig(
+            client_id="id",
+            client_secret="secret",
+            scopes=("email",),
+            trust_email=False,
+        )
+    )
+    trusted = FacebookProvider(
+        ProviderConfig(
+            client_id="id",
+            client_secret="secret",
+            scopes=("email",),
+            trust_email=True,
+        )
+    )
+    data = {"id": "facebook-1", "email": "user@example.com", "name": "User"}
+
+    assert untrusted._identity(data).email_verified is False
+    assert trusted._identity(data).email_verified is True
+    assert trusted._identity({"id": "facebook-1"}).email_verified is False
+
+
 def test_safe_next_only_local_paths():
     for value in ("/join/abc", "/#/list/2", "/path?x=1"):
         assert oauth._safe_next(value) == value
