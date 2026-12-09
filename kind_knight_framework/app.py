@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping, Union
 
 from . import auth, database, ratelimit
+from .cache import default_cache
 from .config import Settings, settings as default_settings
 from .cors import Cors, CorsConfig
 from .health import Health
 from .logger import RequestLogger
-from .router import dispatch, websocket_dispatch
+from .router import Router, default_router
 from .security import Security, SecurityConfig
 from .static import serve_static
 from .web import HTTPError, Request, Response, json_response
@@ -20,7 +22,7 @@ from .web import HTTPError, Request, Response, json_response
 LOGGER = logging.getLogger("kind_knight_framework.app")
 MAX_BODY_BYTES = 1024 * 1024
 
-ErrorHandler = Callable[[Request, HTTPError], Response]
+ErrorHandler = Callable[[Request, HTTPError], Union[Response, Awaitable[Response]]]
 Migration = Callable[[Any], None]
 
 
@@ -55,6 +57,9 @@ class App:
         security: Security | SecurityConfig | bool | None = None,
         error_handler: ErrorHandler | None = None,
         migrations: Mapping[int, Migration] | None = None,
+        router: Router | None = None,
+        rate_limiter: Any = None,
+        response_cache: Any = None,
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -88,6 +93,11 @@ class App:
         self.request_logger = request_logger
         self.error_handler = error_handler
         self.migrations = migrations
+        self.router = router or default_router
+        self.rate_limiter = rate_limiter or ratelimit.make_limiter(
+            getattr(self.settings, "rate_limit_backend", "memory")
+        )
+        self.response_cache = response_cache or default_cache
         self.session_store = None
 
         if initialize_db:
@@ -107,7 +117,9 @@ class App:
             await self._lifespan(receive, send)
             return
         if scope.get("type") == "websocket":
-            await websocket_dispatch(scope, receive, send)
+            await self.router.websocket_dispatch(
+                scope, receive, send, settings=self.settings
+            )
             return
         if scope.get("type") != "http":
             return
@@ -123,6 +135,7 @@ class App:
                 request.header("x-request-id") or uuid.uuid4().hex
             )
             request.state["settings"] = self.settings
+            request.state["rate_limiter"] = self.rate_limiter
             if self.security is not None:
                 self.security.prepare(request)
             body = await _read_body(receive, self.max_body_bytes)
@@ -145,18 +158,20 @@ class App:
                     relative = request.path[len(self.static_prefix) + 1 :]
                     response = serve_static(request, relative, base_dir=self.static_dir)
                 else:
-                    response = await dispatch(request)
+                    response = await self.router.dispatch(request)
         except HTTPError as exc:
-            response = self._error_response(request, exc)
+            response = await self._error_response(request, exc)
         except Exception:
             LOGGER.exception("Unhandled error while processing %s", scope.get("path"))
-            response = self._error_response(
+            response = await self._error_response(
                 request, HTTPError(500, "Internal server error")
             )
 
+        if self.security is not None:
+            # Applied even when the request could not be built, so early
+            # failures still carry the baseline headers.
+            self.security.apply(request, response)
         if request is not None:
-            if self.security is not None:
-                self.security.apply(request, response)
             if self.cors is not None:
                 self.cors.apply(request, response)
             if self.request_logger is not None:
@@ -166,13 +181,20 @@ class App:
 
         await self._send(send, response, request)
 
-    def _error_response(
+    async def _error_response(
         self, request: Request | None, exc: HTTPError
     ) -> Response:
         if self.error_handler is not None and request is not None:
             try:
-                return self.error_handler(request, exc)
+                result = self.error_handler(request, exc)
+                if inspect.isawaitable(result):
+                    result = await result
+                if not isinstance(result, Response):
+                    raise TypeError("error_handler must return a Response")
+                return result
             except Exception:
+                # Never leak the handler's failure (or the original error's
+                # internals) to the client; the traceback stays in the log.
                 LOGGER.exception("Error handler failed for %s", request.path)
         return error_response(exc)
 
@@ -213,6 +235,9 @@ def make_app(
     security: Security | SecurityConfig | bool | None = None,
     error_handler: ErrorHandler | None = None,
     migrations: Mapping[int, Migration] | None = None,
+    router: Router | None = None,
+    rate_limiter: Any = None,
+    response_cache: Any = None,
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -227,6 +252,9 @@ def make_app(
         security=security,
         error_handler=error_handler,
         migrations=migrations,
+        router=router,
+        rate_limiter=rate_limiter,
+        response_cache=response_cache,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

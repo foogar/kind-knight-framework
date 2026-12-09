@@ -1,0 +1,185 @@
+"""Remediation regression tests: per-app router, shared limiters,
+error-fallback headers/leaks, session cleanup, and PWA example assets."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from kind_knight_framework import database, sessions
+from kind_knight_framework.app import make_app
+from kind_knight_framework.auth.oauth import install as install_oauth
+from kind_knight_framework.ratelimit import SQLiteRateLimiter
+from kind_knight_framework.router import Router
+from kind_knight_framework.web import Request, json_response
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def make_request(**kwargs) -> Request:
+    return Request(
+        method=kwargs.pop("method", "GET"),
+        path=kwargs.pop("path", "/"),
+        query=kwargs.pop("query", {}),
+        headers=kwargs.pop("headers", {}),
+        cookies=kwargs.pop("cookies", {}),
+        body=kwargs.pop("body", b""),
+        client_host="127.0.0.1",
+        scheme="http",
+        **kwargs,
+    )
+
+
+async def test_two_apps_have_disjoint_routes(test_settings, asgi_call):
+    router_a = Router()
+    router_b = Router()
+
+    @router_a.route("GET", r"/only-a")
+    async def only_a(request):
+        return json_response({"app": "a"})
+
+    @router_b.route("GET", r"/only-b")
+    async def only_b(request):
+        return json_response({"app": "b"})
+
+    @router_a.websocket(r"/ws-a")
+    async def ws_a(ws):
+        await ws.accept()
+        await ws.send_text("a")
+
+    @router_b.websocket(r"/ws-b")
+    async def ws_b(ws):
+        await ws.accept()
+        await ws.send_text("b")
+
+    app_a = make_app(test_settings, router=router_a, validate_sessions=False)
+    app_b = make_app(test_settings, router=router_b, validate_sessions=False)
+
+    status, body, _, _ = await asgi_call(app_a, path="/only-a")
+    assert status == 200 and b'"app":"a"' in body
+    status, _, _, _ = await asgi_call(app_a, path="/only-b")
+    assert status == 404
+    status, body, _, _ = await asgi_call(app_b, path="/only-b")
+    assert status == 200 and b'"app":"b"' in body
+    status, _, _, _ = await asgi_call(app_b, path="/only-a")
+    assert status == 404
+
+    # WebSocket registries are likewise per-router.
+    assert [p.pattern for p, _ in router_a.ws_routes] == [r"/ws-a"]
+    assert [p.pattern for p, _ in router_b.ws_routes] == [r"/ws-b"]
+
+
+async def test_oauth_install_binds_to_app_router(test_settings, asgi_call):
+    router = Router()
+    app = make_app(test_settings, router=router, validate_sessions=False)
+    install_oauth(app, prefix="/sso")
+    paths = {pattern.pattern for _, pattern, _ in router.routes}
+    assert r"/sso/providers" in paths
+    status, body, _, _ = await asgi_call(app, path="/sso/providers")
+    assert status == 200
+    assert b'"known"' in body
+
+
+def test_sqlite_limiter_is_shared_across_instances(test_settings):
+    first = SQLiteRateLimiter()
+    second = SQLiteRateLimiter()
+    assert first.check("general", "ip:1.2.3.4", 1, 60) == (True, 0)
+    allowed, retry_after = second.check("general", "ip:1.2.3.4", 1, 60)
+    assert allowed is False
+    assert retry_after >= 1
+    second.reset()
+    assert first.check("general", "ip:1.2.3.4", 1, 60) == (True, 0)
+
+
+async def test_sqlite_limiter_via_app_config(test_settings, asgi_call):
+    app = make_app(
+        test_settings,
+        rate_limiter=SQLiteRateLimiter(),
+        validate_sessions=False,
+    )
+    status, _, _, _ = await asgi_call(app, path="/missing")
+    assert status == 404
+
+
+async def test_broken_error_handler_fallback_has_security_headers(
+    test_settings, asgi_call
+):
+    def handler(request, exc):
+        raise RuntimeError("handler exploded with secret internals")
+
+    app = make_app(test_settings, error_handler=handler, validate_sessions=False)
+    status, body, headers, _ = await asgi_call(app, path="/missing")
+    assert status == 404
+    assert b"Not found" in body
+    assert b"secret internals" not in body
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["x-frame-options"] == "DENY"
+    assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+
+async def test_unhandled_error_does_not_leak_details(test_settings, asgi_call):
+    from kind_knight_framework import route
+
+    @route("GET", r"/leak")
+    async def leak(request):
+        raise RuntimeError("database password=hunter2 at /srv/app/db.py:42")
+
+    app = make_app(test_settings, validate_sessions=False)
+    status, body, headers, _ = await asgi_call(app, path="/leak")
+    assert status == 500
+    assert body == b'{"detail":"Internal server error"}'
+    assert b"hunter2" not in body
+    assert b"Traceback" not in body
+    assert headers["x-content-type-options"] == "nosniff"
+
+
+async def test_async_error_handler_is_supported(test_settings, asgi_call):
+    async def handler(request, exc):
+        from kind_knight_framework.web import Response
+
+        return Response(status=exc.status, body=b"async error")
+
+    app = make_app(test_settings, error_handler=handler, validate_sessions=False)
+    status, body, _, _ = await asgi_call(app, path="/missing")
+    assert status == 404
+    assert body == b"async error"
+
+
+async def test_wrong_return_error_handler_falls_back(test_settings, asgi_call):
+    def handler(request, exc):
+        return "not a response"
+
+    app = make_app(test_settings, error_handler=handler, validate_sessions=False)
+    status, body, _, _ = await asgi_call(app, path="/missing")
+    assert status == 404
+    assert b"Not found" in body
+
+
+def test_session_cleanup_expired(test_settings):
+    uid = database.create_user("cleanup@example.com", "Cleanup")
+    store = sessions.SessionStore()
+    with database.connection() as conn:
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, csrf, expires_at, last_seen) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("expired-id", uid, "csrf", int(time.time()) - 10, 0),
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, csrf, expires_at, last_seen) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("live-id", uid, "csrf", int(time.time()) + 3600, 0),
+        )
+    assert store.cleanup_expired() == 1
+    assert store.list(uid)[0]["id"] == "live-id"
+
+
+def test_pwa_example_assets_exist_and_exclude_auth():
+    sw = (ROOT / "examples" / "pwa" / "sw.js").read_text(encoding="utf-8")
+    manifest = (ROOT / "examples" / "pwa" / "manifest.webmanifest").read_text(
+        encoding="utf-8"
+    )
+    assert "/auth/" in sw
+    assert "/api/" in sw
+    assert "CACHE_VERSION" in sw
+    assert '"start_url"' in manifest
+    assert (ROOT / "examples" / "pwa" / "README.md").is_file()

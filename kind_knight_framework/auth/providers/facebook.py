@@ -44,10 +44,13 @@ class FacebookProvider(OAuthProvider):
             provider=self.name,
             subject=subject,
             email=email,
-            # Facebook does not expose a verification flag. Treat the email as
-            # verified for linking only when the application explicitly opts
-            # into trusting Facebook for email-based account matching.
-            email_verified=bool(email and self.config.trust_email),
+            # Facebook does not expose a verification flag, so its email is
+            # never *provider-verified*.  Apps may still opt into linking by
+            # that unverified email via allow_unverified_email_linking (the
+            # legacy OAUTH_FACEBOOK_TRUST_EMAIL switch maps onto it); that is
+            # an explicit app policy decision, not a provider assertion, and
+            # is never persisted as email_verified=1.
+            email_verified=False,
             name=data.get("name"),
             avatar_url=avatar,
         )

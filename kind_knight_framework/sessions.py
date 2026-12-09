@@ -89,6 +89,15 @@ class SessionStore:
             self.cookie_name, secure=self.config.session_cookie_secure
         )
 
+    def cleanup_expired(self) -> int:
+        """Delete expired session rows. Returns how many were removed."""
+
+        with connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM sessions WHERE expires_at <= ?", (int(time.time()),)
+            )
+            return cursor.rowcount
+
     def revoke_all(self, user_id: int) -> int:
         with connection() as conn:
             cursor = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
@@ -113,6 +122,10 @@ def install(app: Any, store: SessionStore | None = None) -> SessionStore:
     global _store
     _store = store or SessionStore(config=getattr(app, "settings", None))
     app.session_store = _store
+    try:
+        _store.cleanup_expired()
+    except Exception:
+        pass
     return _store
 
 

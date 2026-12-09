@@ -29,8 +29,10 @@ from .database import (
     transaction,
     user_by_email,
 )
+from .ratelimit import RateLimitBackend, SQLiteRateLimiter, SlidingWindowLimiter
 from .ratelimit import check as rate_limit_check
 from .router import (
+    Router,
     WebSocket,
     WebSocketDisconnect,
     clear_routes,
@@ -57,11 +59,15 @@ __all__ = [
     "CspConfig",
     "HTTPError",
     "MissingOptionalDependency",
+    "RateLimitBackend",
     "Request",
     "Response",
+    "Router",
+    "SQLiteRateLimiter",
     "Security",
     "SecurityConfig",
     "Settings",
+    "SlidingWindowLimiter",
     "WebSocket",
     "WebSocketDisconnect",
     "__version__",

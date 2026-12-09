@@ -157,7 +157,9 @@ class Security:
         if self.config.csp is not None and self.config.csp.use_nonce:
             request.state["csp_nonce"] = secrets.token_urlsafe(16)
 
-    def apply(self, request: Request, response: Response) -> Response:
+    def apply(
+        self, request: Request | None, response: Response
+    ) -> Response:
         config = self.config
         headers = response.headers
 
@@ -178,7 +180,7 @@ class Security:
                 "Cross-Origin-Resource-Policy", config.cross_origin_resource_policy
             )
 
-        if config.hsts and self._is_https(request):
+        if config.hsts and request is not None and self._is_https(request):
             value = f"max-age={max(0, config.hsts_max_age)}"
             if config.hsts_include_subdomains:
                 value += "; includeSubDomains"
@@ -187,7 +189,11 @@ class Security:
             headers.setdefault("Strict-Transport-Security", value)
 
         if config.csp is not None:
-            nonce = request.state.get("csp_nonce") if config.csp.use_nonce else None
+            nonce = (
+                request.state.get("csp_nonce")
+                if (request is not None and config.csp.use_nonce)
+                else None
+            )
             header = (
                 "Content-Security-Policy-Report-Only"
                 if config.csp.report_only

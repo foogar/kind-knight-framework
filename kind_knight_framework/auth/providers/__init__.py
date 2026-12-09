@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
+
+LOGGER = logging.getLogger("kind_knight_framework.oauth")
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from ..._lazy import lazy_import
@@ -36,6 +39,10 @@ class ProviderConfig:
     redirect_uri: str = ""
     scopes: tuple[str, ...] = ()
     trust_email: bool = False
+    # Explicit app policy: allow account linking by an email the provider did
+    # not assert as verified.  Kept separate from ``trust_email`` (which gates
+    # linking by *verified* emails) so the risk is visible in configuration.
+    allow_unverified_email_linking: bool = False
     tenant: str = "common"
     api_version: str = ""
 
@@ -76,6 +83,7 @@ class OAuthProvider:
     userinfo_endpoint = ""
     default_scopes: tuple[str, ...] = ()
     trust_email = False
+    allow_unverified_email_linking = False
     supports_pkce = True
     scope_separator = " "
     include_scope_in_token = False
@@ -103,6 +111,25 @@ class OAuthProvider:
             if scopes_raw
             else cls.default_scopes
         )
+        trust = _flag(f"OAUTH_{upper}_TRUST_EMAIL", cls.trust_email)
+        allow_unverified = _flag(
+            f"OAUTH_{upper}_ALLOW_UNVERIFIED_EMAIL_LINKING",
+            cls.allow_unverified_email_linking,
+        )
+        # Backwards compat: the legacy TRUST_EMAIL switch for Facebook was
+        # documented as opting into trusting its (unverifiable) email.  Honour
+        # it as the explicit unverified-linking policy, but warn loudly.
+        if cls.name == "facebook" and trust:
+            allow_unverified = True
+        if allow_unverified and cls.name == "facebook":
+            LOGGER.warning(
+                "OAUTH_FACEBOOK: unverified-email account linking is enabled "
+                "(OAUTH_FACEBOOK_TRUST_EMAIL / "
+                "OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING). Facebook does "
+                "not expose an email-verification flag; linking by email can "
+                "attach a Facebook identity to an existing account based on "
+                "an unverified address. Keep this off unless you accept that risk."
+            )
         return ProviderConfig(
             client_id=_env(f"OAUTH_{upper}_CLIENT_ID", f"{upper}_CLIENT_ID"),
             client_secret=_env(
@@ -110,7 +137,8 @@ class OAuthProvider:
             ),
             redirect_uri=redirect,
             scopes=scopes,
-            trust_email=_flag(f"OAUTH_{upper}_TRUST_EMAIL", cls.trust_email),
+            trust_email=trust,
+            allow_unverified_email_linking=allow_unverified,
             tenant=_env(f"OAUTH_{upper}_TENANT", default="common"),
             api_version=_env(
                 f"OAUTH_{upper}_API_VERSION", f"{upper}_API_VERSION"

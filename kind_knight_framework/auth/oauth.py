@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .. import database
 from ..config import settings
-from ..router import route
+from ..router import Router, default_router
 from ..web import HTTPError, Request, Response, json_response, redirect
 from . import (
     end_session,
@@ -58,8 +58,26 @@ def _base_url(request: Request) -> str:
     return f"{scheme}://{host}"
 
 
+def _prefix_for_request(request: Request) -> str:
+    """Derive the OAuth mount prefix from the request path.
+
+    This avoids relying on the module-global ``_prefix`` when several apps
+    mount OAuth at different prefixes in one process.
+    """
+
+    path = request.path.rstrip("/") or "/"
+    parts = [part for part in path.split("/") if part]
+    if len(parts) >= 2 and parts[-1] in {"login", "callback"}:
+        prefix = "/" + "/".join(parts[:-2])
+        return prefix or "/auth"
+    if parts and parts[-1] == "providers":
+        prefix = "/" + "/".join(parts[:-1])
+        return prefix or "/auth"
+    return _prefix
+
+
 def _redirect_uri(request: Request, provider_name: str, configured: str) -> str:
-    return configured or f"{_base_url(request)}{_prefix}/{provider_name}/callback"
+    return configured or f"{_base_url(request)}{_prefix_for_request(request)}/{provider_name}/callback"
 
 
 def _safe_next(value: str | None) -> str:
@@ -83,13 +101,13 @@ def _safe_next(value: str | None) -> str:
 
 
 def _set_oauth_cookie(
-    response: Response, name: str, value: str, *, secure: bool
+    response: Response, name: str, value: str, *, secure: bool, path: str = "/auth"
 ) -> None:
     response.set_cookie(
         name,
         value,
         max_age=COOKIE_TTL,
-        path=_prefix,
+        path=path or "/auth",
         secure=secure,
         same_site="Lax",
     )
@@ -99,9 +117,10 @@ def _clear_oauth_cookies(
     response: Response, request: Request | None = None
 ) -> None:
     config = request.state.get("settings", settings) if request is not None else settings
+    path = _prefix_for_request(request) if request is not None else _prefix
     for name in (STATE_COOKIE, VERIFIER_COOKIE, INTENT_COOKIE, NEXT_COOKIE):
         response.delete_cookie(
-            name, path=_prefix, secure=config.session_cookie_secure
+            name, path=path, secure=config.session_cookie_secure
         )
 
 
@@ -138,19 +157,23 @@ async def login(request: Request) -> Response:
     response = redirect(provider.authorize_url(state, challenge, redirect_uri))
     config = request.state.get("settings", settings)
     secure = config.session_cookie_secure
-    _set_oauth_cookie(response, STATE_COOKIE, state, secure=secure)
+    prefix = _prefix_for_request(request)
+    _set_oauth_cookie(response, STATE_COOKIE, state, secure=secure, path=prefix)
     if provider.supports_pkce:
-        _set_oauth_cookie(response, VERIFIER_COOKIE, verifier, secure=secure)
-    _set_oauth_cookie(response, INTENT_COOKIE, intent, secure=secure)
+        _set_oauth_cookie(
+            response, VERIFIER_COOKIE, verifier, secure=secure, path=prefix
+        )
+    _set_oauth_cookie(response, INTENT_COOKIE, intent, secure=secure, path=prefix)
     if next_url != "/":
         _set_oauth_cookie(
             response,
             NEXT_COOKIE,
             sign_json({"next": next_url}, config=config),
             secure=secure,
+            path=prefix,
         )
     else:
-        response.delete_cookie(NEXT_COOKIE, path=_prefix, secure=secure)
+        response.delete_cookie(NEXT_COOKIE, path=prefix, secure=secure)
     return response
 
 
@@ -179,14 +202,22 @@ def _resolve_user(
         database.link_account(int(account["user_id"]), identity)
         return int(account["user_id"])
 
-    # Auto-link only when the provider asserts a verified email and the app
-    # trusts that provider for email-based linking.
-    if (
+    # Auto-link by email only under an explicit policy: either the provider
+    # asserted a verified email and the app trusts it, or the app explicitly
+    # opted into linking by unverified emails (e.g. legacy Facebook trust).
+    # ``email_verified`` itself is never synthesized from app policy.
+    verified_link = bool(
         identity.email
         and identity.email_verified
         and provider.config.trust_email
-    ):
-        user = database.user_by_verified_email(identity.email)
+    )
+    unverified_link = bool(
+        identity.email
+        and not identity.email_verified
+        and getattr(provider.config, "allow_unverified_email_linking", False)
+    )
+    if verified_link or unverified_link:
+        user = database.user_by_verified_email(identity.email)  # type: ignore[arg-type]
         if user:
             try:
                 database.link_account(int(user["id"]), identity)
@@ -196,7 +227,8 @@ def _resolve_user(
 
     canonical_email = (
         identity.email
-        if identity.email and identity.email_verified
+        if identity.email
+        and (identity.email_verified or unverified_link)
         else None
     )
     # If this email already belongs to another account and the provider is not
@@ -327,21 +359,24 @@ async def me(request: Request) -> Response:
     )
 
 
-def register_routes(prefix: str = "/auth") -> None:
-    """Register the OAuth routes explicitly (no import-time side effects)."""
+def register_routes(prefix: str = "/auth", router: Router | None = None) -> None:
+    """Register the OAuth routes on ``router`` (default: legacy default router)."""
 
-    global _prefix
-    _prefix = prefix.rstrip("/") or "/auth"
-    prefix = _prefix
-    route("GET", rf"{prefix}/providers")(providers_handler)
-    route("GET", rf"{prefix}/(?P<provider>[a-z]+)/login")(login)
-    route("GET", rf"{prefix}/(?P<provider>[a-z]+)/callback")(callback)
-    route("POST", rf"{prefix}/logout")(logout)
-    route("POST", rf"{prefix}/logout-all")(logout_all)
-    route("POST", rf"{prefix}/unlink/(?P<provider>[a-z]+)")(unlink)
-    route("GET", rf"{prefix}/me")(me)
+    target = router or default_router
+    prefix = prefix.rstrip("/") or "/auth"
+    if target is default_router:
+        global _prefix
+        _prefix = prefix
+    target.route("GET", rf"{prefix}/providers")(providers_handler)
+    target.route("GET", rf"{prefix}/(?P<provider>[a-z]+)/login")(login)
+    target.route("GET", rf"{prefix}/(?P<provider>[a-z]+)/callback")(callback)
+    target.route("POST", rf"{prefix}/logout")(logout)
+    target.route("POST", rf"{prefix}/logout-all")(logout_all)
+    target.route("POST", rf"{prefix}/unlink/(?P<provider>[a-z]+)")(unlink)
+    target.route("GET", rf"{prefix}/me")(me)
 
 
 def install(app: Any, prefix: str = "/auth") -> None:
-    register_routes(prefix)
-    app.oauth_prefix = prefix
+    router = getattr(app, "router", None) or default_router
+    register_routes(prefix, router=router)
+    app.oauth_prefix = prefix.rstrip("/") or "/auth"

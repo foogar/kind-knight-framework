@@ -124,3 +124,50 @@
 - [x] README covers configuration, optional features, OAuth linking, templates,
       CORS, WebSockets, sessions, and caching.
 - [x] LICENSE copyright holder confirmed: Foogar.
+
+## 13. Remediation plan — decisions adopted (1B, 2B, 3B)
+- [x] **1B PWA boundary:** docs + copyable example assets only (`examples/pwa/`);
+      no framework-generated service worker/manifest, no packaged frontend.
+- [x] **2B Shared state:** pluggable rate-limiter backend protocol; in-memory default
+      for single-worker deployments; opt-in SQLite-backed limiter for multi-worker
+      on one host. Static/response caches stay per-process (bounded, documented).
+      Signed-cookie sessions remain the multi-worker-safe default.
+- [x] **3B Router:** explicit per-app `Router` bound via `make_app(router=...)`;
+      module-level `@route`/`@websocket` retained as a deprecated shim over a
+      default router for one pre-release cycle. OAuth registers on `app.router`.
+
+## 14. Remediation implementation
+### 14a. PWA pairing (1B)
+- [x] README: backend-vs-PWA split, manifest/SW/client-storage responsibilities.
+- [x] `examples/pwa/`: `manifest.webmanifest`, `sw.js` (root-scope note, excludes
+      `/auth/*` and API/authenticated responses), registration + offline-outbox notes.
+- [x] README: deployment topology (one worker + SQLite default; effect of `--workers N`).
+
+### 14b. Per-app router (3B)
+- [x] `Router` class with own HTTP/WebSocket registries and dispatch methods.
+- [x] `make_app(router=...)`; `App` dispatches via `self.router` only.
+- [x] Global decorators/dispatch retained as deprecated default-router shim.
+- [x] OAuth `install(app)` registers on `app.router`; no global `_prefix` reliance.
+- [x] Tests: two apps in one process serve disjoint HTTP/WebSocket/OAuth routes.
+
+### 14c. State backends (2B)
+- [x] Rate-limiter backend protocol; per-app limiter instance (no module singleton use by `App`).
+- [x] Opt-in SQLite-backed rate limiter (`RATE_LIMIT_BACKEND=sqlite` / explicit object).
+- [x] Bounded static cache; per-app response-cache attribute.
+- [x] Server-side session expiry cleanup (`cleanup_expired`).
+
+### 14d. Error-handler fallback hardening
+- [x] Broken handler fallback returns JSON **with** baseline security headers.
+- [x] Unhandled errors never leak exception text/tracebacks in the body.
+- [x] Security headers applied even if request construction failed.
+- [x] Handler contract validated (sync/async `Response` only; otherwise fallback).
+
+### 14e. Facebook email-trust de-conflation
+- [x] `email_verified` means provider-asserted only (Facebook: always `False`).
+- [x] Separate explicit `allow_unverified_email_linking` policy for auto-linking.
+- [x] `OAUTH_FACEBOOK_TRUST_EMAIL` kept as deprecated alias + startup warning.
+- [x] No synthesized `email_verified=1` persisted for Facebook identities.
+
+### 14f. Release
+- [x] Version bump to `0.4.0a1`; README pre-release/install docs updated.
+- [x] Full test suite passes; commit and tag.

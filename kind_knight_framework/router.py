@@ -1,9 +1,15 @@
-"""Minimal HTTP and WebSocket router for ASGI apps."""
+"""HTTP and WebSocket routing.
+
+New code should create an explicit :class:`Router` and pass it to
+``make_app(router=...)`` so each application owns its routes.  The
+module-level helpers below are a backwards-compatible shim over a default
+router; they are deprecated in favour of per-app routers.
+"""
 
 from __future__ import annotations
 
 import re
-from typing import Any, Awaitable, Callable, List, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Tuple
 from urllib.parse import parse_qs
 
 from .web import HTTPError, Request, Response, parse_cookie_header
@@ -11,59 +17,129 @@ from .web import HTTPError, Request, Response, parse_cookie_header
 Handler = Callable[[Request], Awaitable[Response]]
 WebSocketHandler = Callable[["WebSocket"], Awaitable[None]]
 
-ROUTES: List[Tuple[str, re.Pattern[str], Handler]] = []
-WS_ROUTES: List[Tuple[re.Pattern[str], WebSocketHandler]] = []
+
+class Router:
+    """An isolated HTTP + WebSocket route registry for one application."""
+
+    def __init__(self) -> None:
+        self.routes: List[Tuple[str, re.Pattern[str], Handler]] = []
+        self.ws_routes: List[Tuple[re.Pattern[str], WebSocketHandler]] = []
+
+    def route(self, method: str, pattern: str) -> Callable[[Handler], Handler]:
+        compiled = re.compile(pattern)
+        method = method.upper()
+
+        def register(handler: Handler) -> Handler:
+            for existing_method, existing_pattern, _ in self.routes:
+                if existing_method == method and existing_pattern.pattern == pattern:
+                    raise ValueError(f"Duplicate route: {method} {pattern}")
+            self.routes.append((method, compiled, handler))
+            return handler
+
+        return register
+
+    def websocket(self, pattern: str) -> Callable[[WebSocketHandler], WebSocketHandler]:
+        compiled = re.compile(pattern)
+
+        def register(handler: WebSocketHandler) -> WebSocketHandler:
+            for existing_pattern, _ in self.ws_routes:
+                if existing_pattern.pattern == pattern:
+                    raise ValueError(f"Duplicate WebSocket route: {pattern}")
+            self.ws_routes.append((compiled, handler))
+            return handler
+
+        return register
+
+    def clear(self) -> None:
+        self.routes.clear()
+        self.ws_routes.clear()
+
+    async def dispatch(self, request: Request) -> Response:
+        is_head = request.method == "HEAD"
+        allowed: set[str] = set()
+        for method, pattern, handler in self.routes:
+            match = pattern.fullmatch(request.path)
+            if not match:
+                continue
+            if method != request.method and not (is_head and method == "GET"):
+                allowed.add(method)
+                continue
+            request.params = match.groupdict()
+            response = await handler(request)
+            if is_head:
+                response.headers.setdefault("Content-Length", str(len(response.body)))
+                response.body = b""
+            return response
+        if allowed:
+            allow = ", ".join(sorted(allowed | ({"HEAD"} if "GET" in allowed else set())))
+            raise HTTPError(405, "Method not allowed", {"Allow": allow})
+        raise HTTPError(404, "Not found")
+
+    async def websocket_dispatch(
+        self, scope: dict, receive: Callable, send: Callable, *, settings: Any = None
+    ) -> None:
+        path = scope.get("path", "/")
+        for pattern, handler in self.ws_routes:
+            match = pattern.fullmatch(path)
+            if not match:
+                continue
+            ws = WebSocket(scope, receive, send, match.groupdict())
+            if settings is not None:
+                ws.state["settings"] = settings
+            try:
+                from .auth import load_session
+
+                load_session(ws)  # type: ignore[arg-type]
+            except Exception:
+                # Session loading is best-effort for WebSockets; handlers can
+                # still reject unauthenticated connections themselves.
+                pass
+            try:
+                await handler(ws)
+            except WebSocketDisconnect:
+                return
+            except HTTPError as exc:
+                await ws.close(1008, exc.detail)
+            except Exception:
+                await ws.close(1011, "Internal server error")
+            return
+        await send({"type": "websocket.close", "code": 1008})
+
+
+# --- Backwards-compatible default router (deprecated) -----------------------
+
+default_router = Router()
+
+ROUTES = default_router.routes
+WS_ROUTES = default_router.ws_routes
 
 
 def route(method: str, pattern: str) -> Callable[[Handler], Handler]:
-    compiled = re.compile(pattern)
+    """Register on the deprecated default router. Prefer ``Router.route``."""
 
-    def register(handler: Handler) -> Handler:
-        ROUTES.append((method.upper(), compiled, handler))
-        return handler
-
-    return register
+    return default_router.route(method, pattern)
 
 
 def websocket(pattern: str) -> Callable[[WebSocketHandler], WebSocketHandler]:
-    """Register a WebSocket handler for a path pattern."""
+    """Register on the deprecated default router. Prefer ``Router.websocket``."""
 
-    compiled = re.compile(pattern)
-
-    def register(handler: WebSocketHandler) -> WebSocketHandler:
-        WS_ROUTES.append((compiled, handler))
-        return handler
-
-    return register
+    return default_router.websocket(pattern)
 
 
 def clear_routes() -> None:
-    """Reset the global registries (used by tests)."""
+    """Reset the default router registries (used by legacy tests)."""
 
-    ROUTES.clear()
-    WS_ROUTES.clear()
+    default_router.clear()
 
 
 async def dispatch(request: Request) -> Response:
-    is_head = request.method == "HEAD"
-    allowed: set[str] = set()
-    for method, pattern, handler in ROUTES:
-        match = pattern.fullmatch(request.path)
-        if not match:
-            continue
-        if method != request.method and not (is_head and method == "GET"):
-            allowed.add(method)
-            continue
-        request.params = match.groupdict()
-        response = await handler(request)
-        if is_head:
-            response.headers.setdefault("Content-Length", str(len(response.body)))
-            response.body = b""
-        return response
-    if allowed:
-        allow = ", ".join(sorted(allowed | ({"HEAD"} if "GET" in allowed else set())))
-        raise HTTPError(405, "Method not allowed", {"Allow": allow})
-    raise HTTPError(404, "Not found")
+    return await default_router.dispatch(request)
+
+
+async def websocket_dispatch(
+    scope: dict, receive: Callable, send: Callable, *, settings: Any = None
+) -> None:
+    await default_router.websocket_dispatch(scope, receive, send, settings=settings)
 
 
 class WebSocket:
@@ -140,30 +216,3 @@ class WebSocketDisconnect(Exception):
     def __init__(self, code: int = 1000):
         super().__init__(f"WebSocket disconnected ({code})")
         self.code = code
-
-
-async def websocket_dispatch(scope: dict, receive: Callable, send: Callable) -> None:
-    path = scope.get("path", "/")
-    for pattern, handler in WS_ROUTES:
-        match = pattern.fullmatch(path)
-        if not match:
-            continue
-        ws = WebSocket(scope, receive, send, match.groupdict())
-        try:
-            from .auth import load_session
-
-            load_session(ws)
-        except Exception:
-            # Session loading is best-effort for WebSockets; handlers can still
-            # reject unauthenticated connections themselves.
-            pass
-        try:
-            await handler(ws)
-        except WebSocketDisconnect:
-            return
-        except HTTPError as exc:
-            await ws.close(1008, exc.detail)
-        except Exception:
-            await ws.close(1011, "Internal server error")
-        return
-    await send({"type": "websocket.close", "code": 1008})

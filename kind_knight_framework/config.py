@@ -92,6 +92,7 @@ class Settings:
     dev_auth_enabled: bool
     public_base_url: str
     rate_limit_enabled: bool
+    rate_limit_backend: str
     rate_limit_requests: int
     rate_limit_window: int
     rate_limit_auth_requests: int
@@ -161,6 +162,7 @@ class Settings:
             dev_auth_enabled=_flag("DEV_AUTH_ENABLED", False),
             public_base_url=os.getenv("PUBLIC_BASE_URL", ""),
             rate_limit_enabled=_flag("RATE_LIMIT_ENABLED", True),
+            rate_limit_backend=os.getenv("RATE_LIMIT_BACKEND", "memory").strip().lower(),
             rate_limit_requests=_int("RATE_LIMIT_REQUESTS", 600),
             rate_limit_window=_int("RATE_LIMIT_WINDOW", 60),
             rate_limit_auth_requests=_int("RATE_LIMIT_AUTH_REQUESTS", 20),

@@ -31,6 +31,7 @@ CONTENT_TYPES = {
 }
 
 _static_cache: dict[str, Tuple[int, int, bytes, str]] = {}
+MAX_STATIC_CACHE_ENTRIES = 512
 
 
 def _read_static(
@@ -52,6 +53,11 @@ def _read_static(
     else:
         data = target.read_bytes()
         etag = '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+        if len(_static_cache) >= MAX_STATIC_CACHE_ENTRIES:
+            # The cache is a per-process optimisation; drop the oldest
+            # quarter rather than growing without bound.
+            for stale_key in list(_static_cache)[: MAX_STATIC_CACHE_ENTRIES // 4]:
+                del _static_cache[stale_key]
         _static_cache[key] = (stat.st_mtime_ns, stat.st_size, data, etag)
 
     suffix = target.suffix.lower()

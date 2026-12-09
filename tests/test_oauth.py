@@ -169,9 +169,68 @@ def test_facebook_email_trust_is_opt_in():
     )
     data = {"id": "facebook-1", "email": "user@example.com", "name": "User"}
 
+    # Facebook exposes no verification flag, so neither provider may claim a
+    # provider-asserted verified email.  Linking by that unverified email is
+    # governed separately by allow_unverified_email_linking.
     assert untrusted._identity(data).email_verified is False
-    assert trusted._identity(data).email_verified is True
+    assert trusted._identity(data).email_verified is False
     assert trusted._identity({"id": "facebook-1"}).email_verified is False
+
+
+def test_facebook_unverified_linking_requires_explicit_policy(test_settings, caplog):
+    from kind_knight_framework.auth.providers.facebook import FacebookProvider
+
+    existing = database.create_user("victim@example.com", "Victim")
+    identity = OAuthIdentity(
+        "facebook", "fb-1", "victim@example.com", False, "Attacker"
+    )
+
+    def fake_provider(**overrides):
+        config = ProviderConfig(
+            client_id="id",
+            client_secret="secret",
+            scopes=("email",),
+            trust_email=False,
+            allow_unverified_email_linking=False,
+        )
+        for key, value in overrides.items():
+            object.__setattr__(config, key, value)
+        provider = FacebookProvider(config)
+        provider.config = config
+        return provider
+
+    request = make_request(state={"settings": test_settings})
+    # Policy off: a separate account, no silent attach to the victim.
+    separate = oauth._resolve_user(request, fake_provider(), identity)
+    assert separate != existing
+    assert database.find_oauth_account("facebook", "fb-1")["user_id"] == separate
+
+    existing2 = database.create_user("second@example.com", "Second")
+    identity2 = OAuthIdentity(
+        "facebook", "fb-2", "second@example.com", False, "User"
+    )
+    # Policy explicitly on: linking by unverified email is allowed, but the
+    # stored row still records email_verified=0 (no synthesized assertion).
+    linked = oauth._resolve_user(
+        request,
+        fake_provider(allow_unverified_email_linking=True),
+        identity2,
+    )
+    assert linked == existing2
+    row = database.find_oauth_account("facebook", "fb-2")
+    assert row["user_id"] == existing2
+    assert row["email_verified"] == 0
+
+
+def test_facebook_legacy_trust_env_maps_to_unverified_policy(monkeypatch, caplog):
+    from kind_knight_framework.auth.providers.facebook import FacebookProvider
+
+    monkeypatch.setenv("OAUTH_FACEBOOK_TRUST_EMAIL", "1")
+    monkeypatch.delenv("OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING", raising=False)
+    with caplog.at_level("WARNING"):
+        config = FacebookProvider.config_from_env("https://example.test")
+    assert config.allow_unverified_email_linking is True
+    assert "unverified-email account linking" in caplog.text
 
 
 def test_facebook_uses_a_supported_graph_version():

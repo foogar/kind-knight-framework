@@ -14,16 +14,23 @@ pip install -e .
 
 ```python
 # myapp/main.py
-from kind_knight_framework import Request, Response, json_response, make_app, route
+from kind_knight_framework import Request, Response, Router, json_response, make_app
+
+router = Router()
 
 
-@route("GET", r"/hello")
+@router.route("GET", r"/hello")
 async def hello(request: Request) -> Response:
     return json_response({"msg": "hello"})
 
 
-app = make_app()
+app = make_app(router=router)
 ```
+
+> The legacy module-level `@route`/`@websocket` decorators register on a
+> default router and still work with `make_app()` for one pre-release cycle.
+> Prefer an explicit `Router` so each app owns its routes — multiple apps in
+> one process then stay isolated instead of sharing a global registry.
 
 ```bash
 # SESSION_SECRET is required in production; DEV_AUTH_ENABLED=1 is for local use.
@@ -35,7 +42,7 @@ uvicorn myapp:app
 
 ## Features
 
-- **Router** – decorator-based HTTP routing, path parameters, 405 responses, and a small WebSocket router.
+- **Router** – per-app `Router` with decorator-based HTTP routing, path parameters, 405 responses, and WebSocket support (legacy global decorators remain as a deprecated shim).
 - **Static** – serve files from the app's `static` directory with ETag support and in-memory caching.
 - **Auth** – signed-cookie sessions, CSRF validation (header, form field, or JSON field), and epoch-based revocation.
 - **Rate limit** – sliding-window per-user/IP limiter.
@@ -56,6 +63,7 @@ Settings come from environment variables (a `.env` in the app directory is also 
 | `SESSION_COOKIE_SAMESITE` | `Lax` (default), `Strict`, or `None` for credentialed cross-site apps. |
 | `SESSION_MAX_AGE` | Session lifetime in seconds (default 14 days). |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW` | Rate-limit controls. |
+| `RATE_LIMIT_BACKEND` | `memory` (default, per-process) or `sqlite` (shared counters for multi-worker on one host). |
 | `STATIC_DIR`, `TEMPLATES_DIR` | App-relative asset directories. |
 | `CSP_ENABLED` | Enable a default CSP (`default-src 'self'`); off by default. |
 | `CSP_POLICY` | Raw CSP string; overrides `CSP_ENABLED`. |
@@ -74,7 +82,7 @@ Only features with third-party dependencies need an extra. Optional modules are 
 | OAuth (Google, GitHub, Facebook, Azure) | `oauth` (`pip install .[oauth]`) | See below. |
 | OIDC `id_token` verification | `oauth-oidc` (`pip install .[oauth-oidc]`) | `provider.verify_id_token(token, nonce=...)` |
 | Templating (Jinja2) | `templating` (`pip install .[templating]`) | `TemplateEngine(...).render("page.html", request=request)` |
-| WebSocket support | none (server-provided) | `@websocket(r"/ws")`; uvicorn handles the transport. |
+| WebSocket support | none (server-provided) | `@router.websocket(r"/ws")`; uvicorn handles the transport. |
 | Security headers / CSP | none | On by default; configure `SecurityConfig`/`CspConfig`. |
 | CORS | none | `make_app(cors=CorsConfig.from_env())` |
 | Response caching | none | `@cached(ttl=60)` |
@@ -101,7 +109,9 @@ app = make_app()
 install_oauth(app)  # registers /auth/<provider>/login and callback routes
 ```
 
-Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default. Facebook has no verification flag of its own, so enabling `OAUTH_FACEBOOK_TRUST_EMAIL=1` is an explicit policy decision to treat its email as trusted for linking.
+Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default.
+
+> **Facebook caveat:** Facebook exposes no email-verification flag, so its email is never treated as provider-verified. Setting `OAUTH_FACEBOOK_TRUST_EMAIL=1` (legacy) or `OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING=1` explicitly opts into linking by that *unverified* email — if the address later changes or was never verified, another Facebook identity must not silently inherit an existing account. Keep both off unless you explicitly accept that risk; a startup warning is logged when either is enabled. Prefer explicit linking (`?link=1` while signed in) instead.
 
 Facebook's Graph API versions expire, so the provider builds its endpoints from a supported version (currently `v27.0`). Set `OAUTH_FACEBOOK_API_VERSION` to move to a newer version before Meta removes the default one.
 
@@ -115,9 +125,11 @@ Optional OIDC `id_token` verification is available through the `oauth-oidc` extr
 ### WebSockets
 
 ```python
-from kind_knight_framework import websocket
+from kind_knight_framework import Router
 
-@websocket(r"/ws/(?P<room>\w+)")
+router = Router()
+
+@router.websocket(r"/ws/(?P<room>\w+)")
 async def room(ws):
     await ws.accept()
     await ws.send_json({"room": ws.params["room"]})
@@ -130,7 +142,7 @@ from kind_knight_framework.templates import TemplateEngine
 
 templates = TemplateEngine("templates")
 
-@route("GET", r"/form")
+@router.route("GET", r"/form")
 async def form(request):
     return templates.render("form.html", request=request)
 ```
@@ -160,8 +172,14 @@ def errors(request: Request, exc: HTTPError):
 app = make_app(error_handler=errors)
 ```
 
-Unhandled exceptions also reach the handler as a `500`. If the handler itself
-raises, the framework logs it and falls back to the JSON error response.
+Unhandled exceptions also reach the handler as a `500`. The handler may be a
+plain function or `async def`, and must return a `Response`. If the handler
+itself raises (or returns something else), the framework logs the failure
+server-side and falls back to the JSON error response — still with the
+baseline security headers applied. Error response bodies never contain
+tracebacks or internal exception details; a generic `500` detail is used for
+unhandled exceptions, and `HTTPError.detail` is treated as client-visible —
+do not put secrets or internal paths in it.
 
 ### Application migrations
 
@@ -213,6 +231,49 @@ app = make_app(
 
 With `use_nonce=True`, `request.state["csp_nonce"]` is available before handlers run; `TemplateEngine` also exposes it as `csp_nonce` in template context. Set `CSP_POLICY` to use an existing raw policy instead, and `CSP_REPORT_ONLY=1` to roll out without enforcing.
 
+### PWA pairing (backend vs. frontend)
+
+This package is the **backend**. A Progressive Web App also needs frontend
+pieces it deliberately does not generate: a Web App Manifest, icons, a
+service worker, and client-side offline storage/sync. Pair it with static
+PWA assets from your app (or a separate frontend build) rather than expecting
+the Python framework alone to provide them. See `examples/pwa/` for a
+copyable starting point: manifest, service worker, and registration snippet.
+
+Key constraints to get right in your app:
+
+- Serve the service worker from the **site root** (`/sw.js`); one under
+  `/static/sw.js` can only control `/static/`.
+- Never cache `/auth/*`, authenticated HTML, or sensitive API responses in
+  the service worker; bump the SW cache version on every deployment.
+- Offline writes belong in a client-side outbox (e.g. IndexedDB) replayed
+  with idempotency keys — conflict policy is app-specific.
+
+### Deployment topology and shared state
+
+The default deployment is **one worker process + a local SQLite file**,
+which suits the lightweight apps this framework targets.
+
+- **Rate limiting** defaults to an in-memory backend: per-process, so with
+  `uvicorn --workers N` the effective limit is roughly *configured × N* and
+  windows reset on restart. For multi-worker deployments on one host, set
+  `RATE_LIMIT_BACKEND=sqlite` (or pass `rate_limiter=SQLiteRateLimiter()` to
+  `make_app`) to share counters through the database. Neither backend shares
+  state across hosts; high-traffic multi-host apps should put a shared store
+  (e.g. Redis) in front and treat these limits as a backstop.
+- **Signed-cookie sessions** (default) are multi-worker safe as long as all
+  workers share `SESSION_SECRET` and the same database (epoch revocation is
+  checked against SQLite).
+- **Server-side sessions** (`sessions.install(app)`) share state through the
+  `sessions` table; expired rows are swept on install and via
+  `SessionStore.cleanup_expired()`.
+- **Static and response caches** are per-process optimisations only; they
+  duplicate across workers but never affect correctness. Static serving
+  always validates `mtime`/`size` and sends ETags.
+
+SQLite uses WAL mode with a busy timeout, but it has a single writer: keep
+write-heavy/multi-host scaling out of scope for this framework tier.
+
 ## Versioning
 
 Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
@@ -227,7 +288,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.3.0a2
+pip install --pre kind-knight-framework==0.4.0a1
 ```
 
 ## Extending

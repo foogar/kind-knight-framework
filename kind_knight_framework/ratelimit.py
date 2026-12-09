@@ -1,11 +1,19 @@
-"""Per-identity sliding window rate limiter."""
+"""Per-identity sliding-window rate limiter with pluggable backends.
+
+The default in-memory backend is per-process: under ``uvicorn --workers N``
+each worker enforces the limit independently, so the *effective* limit is
+``configured * N`` and windows reset on restart.  For multi-worker
+deployments on one host use :class:`SQLiteRateLimiter`
+(``RATE_LIMIT_BACKEND=sqlite``), which shares counters through the app
+database.  Neither backend shares state across hosts.
+"""
 
 from __future__ import annotations
 
 import threading
 import time
 from collections import deque
-from typing import Tuple, Optional
+from typing import Optional, Protocol, Tuple
 
 from .config import settings
 from .web import Request, Response, json_response
@@ -14,7 +22,15 @@ AUTH_PREFIX = "/auth/"
 SWEEP_INTERVAL_SECONDS = 300
 
 
+class RateLimitBackend(Protocol):
+    def check(self, tier: str, key: str, limit: int, window: int) -> Tuple[bool, int]: ...
+
+    def reset(self) -> None: ...
+
+
 class SlidingWindowLimiter:
+    """In-memory sliding-window limiter (single process only)."""
+
     def __init__(self) -> None:
         self._buckets: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
@@ -54,6 +70,84 @@ class SlidingWindowLimiter:
             self._last_sweep = time.monotonic()
 
 
+class SQLiteRateLimiter:
+    """Rate limiter sharing counters via the app's SQLite database.
+
+    Suitable for multiple workers on one host sharing one database file.
+    Every check is a write transaction, so very high request rates will
+    contend on SQLite's single writer — prefer Redis (future extra) for
+    high-traffic multi-host deployments.
+    """
+
+    def __init__(self) -> None:
+        self._ensured = False
+
+    def _ensure(self, conn) -> None:
+        if not self._ensured:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS rate_limit_events (
+                    tier TEXT NOT NULL,
+                    bucket_key TEXT NOT NULL,
+                    ts REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_rate_limit_events "
+                "ON rate_limit_events(tier, bucket_key, ts)"
+            )
+            self._ensured = True
+
+    def check(self, tier: str, key: str, limit: int, window: int) -> Tuple[bool, int]:
+        from .database import connection, transaction
+
+        now = time.time()
+        cutoff = now - window
+        with connection() as conn:
+            self._ensure(conn)
+            with transaction(conn):
+                conn.execute(
+                    "DELETE FROM rate_limit_events "
+                    "WHERE tier = ? AND bucket_key = ? AND ts <= ?",
+                    (tier, key, cutoff),
+                )
+                rows = conn.execute(
+                    "SELECT ts FROM rate_limit_events "
+                    "WHERE tier = ? AND bucket_key = ? ORDER BY ts ASC LIMIT 1",
+                    (tier, key),
+                ).fetchone()
+                count = conn.execute(
+                    "SELECT COUNT(*) AS n FROM rate_limit_events "
+                    "WHERE tier = ? AND bucket_key = ?",
+                    (tier, key),
+                ).fetchone()["n"]
+                if count >= limit and rows is not None:
+                    retry_after = max(1, int(window - (now - float(rows["ts"]))) + 1)
+                    return False, retry_after
+                conn.execute(
+                    "INSERT INTO rate_limit_events (tier, bucket_key, ts) "
+                    "VALUES (?, ?, ?)",
+                    (tier, key, now),
+                )
+                return True, 0
+
+    def reset(self) -> None:
+        from .database import connection
+
+        with connection() as conn:
+            self._ensure(conn)
+            conn.execute("DELETE FROM rate_limit_events")
+
+
+def make_limiter(backend: str = "memory") -> RateLimitBackend:
+    if backend == "sqlite":
+        return SQLiteRateLimiter()
+    if backend == "memory":
+        return SlidingWindowLimiter()
+    raise ValueError(f"Unknown rate-limit backend: {backend!r} (use 'memory' or 'sqlite')")
+
+
 limiter = SlidingWindowLimiter()
 
 
@@ -76,7 +170,8 @@ def check(request: Request) -> Optional[Response]:
         tier = "general"
         limit = config.rate_limit_requests
         window = config.rate_limit_window
-    allowed, retry_after = limiter.check(tier, _identity(request), limit, window)
+    backend: RateLimitBackend = request.state.get("rate_limiter", limiter)
+    allowed, retry_after = backend.check(tier, _identity(request), limit, window)
     request.state["ratelimit_limit"] = limit
     if allowed:
         return None
