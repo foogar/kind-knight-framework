@@ -266,6 +266,30 @@ def test_trusted_proxy_client_resolution():
     assert untrusted.trusted_proxy is False
 
 
+def test_cf_connecting_ip_preferred_behind_trusted_proxy():
+    from kind_knight_framework.web import Request as WebRequest
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "query_string": b"",
+        "headers": [
+            (b"x-forwarded-for", b"198.51.100.7"),
+            (b"cf-connecting-ip", b"203.0.113.9"),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "scheme": "https",
+    }
+    trusted = WebRequest.from_scope(scope, b"", trusted_proxies=("127.0.0.1",))
+    assert trusted.client_host == "203.0.113.9"
+
+    # Untrusted peers cannot spoof either header.
+    untrusted = WebRequest.from_scope(scope, b"")
+    assert untrusted.client_host == "127.0.0.1"
+    assert untrusted.trusted_proxy is False
+
+
 async def test_rate_limit_behind_trusted_proxy(test_settings, asgi_call):
     from dataclasses import replace
 

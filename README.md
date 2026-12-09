@@ -287,9 +287,10 @@ which suits the lightweight apps this framework targets.
 
   That trust is safe only because the origin port is loopback-only — never
   use a trust-all value such as `0.0.0.0/0`. Prefer `TRUSTED_PROXIES` over
-  also enabling uvicorn `--proxy-headers` (pick one mechanism). The client
-  IP is resolved from the trusted peer's `X-Forwarded-For` header; verify in
-  request logs that real visitor IPs appear instead of `127.0.0.1`.
+  also enabling uvicorn `--proxy-headers` (pick one mechanism). When the
+  peer is trusted, the client IP prefers Cloudflare's `CF-Connecting-IP`
+  header and falls back to `X-Forwarded-For`; verify in request logs that
+  real visitor IPs appear instead of `127.0.0.1`.
 - **Response cache:** `@cached` bypasses `Authorization` requests and
   requests with `Cache-Control: no-cache/no-store`, and never stores
   `private`/`no-store` responses — keep bearer-token endpoints out of the
@@ -327,7 +328,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0a3
+pip install --pre kind-knight-framework==0.4.0a4
 ```
 
 ## Extending

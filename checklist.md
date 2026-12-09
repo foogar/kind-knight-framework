@@ -195,3 +195,10 @@
       security, CORS, logger, router, and app sending — no duplicate
       case-variant headers.
 - [x] Version bump to `0.4.0a3`.
+
+## 17. Cloudflare client IP — done
+- [x] `CF-Connecting-IP` preferred over `X-Forwarded-For` for trusted peers
+      only (untrusted peers cannot spoof either header).
+- [x] README Cloudflare Tunnel recipe: loopback bind, `TRUSTED_PROXIES=127.0.0.1,::1`,
+      `SESSION_COOKIE_SECURE=1`, explicit `PUBLIC_BASE_URL`.
+- [x] Version bump to `0.4.0a4`.

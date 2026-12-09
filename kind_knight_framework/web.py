@@ -33,12 +33,18 @@ def resolve_client_host(
     ``X-Forwarded-For`` is honoured only when the direct peer is a
     configured trusted proxy; otherwise the peer address is used as-is, so
     clients cannot spoof their identity by sending the header themselves.
+    Behind Cloudflare, ``CF-Connecting-IP`` (set by Cloudflare itself) is
+    preferred over ``X-Forwarded-For`` when present, again only from a
+    trusted peer.
     """
 
     client = scope.get("client")
     peer = client[0] if client else "unknown"
     if not _is_trusted_proxy(peer, trusted_proxies):
         return peer, False
+    cf_connecting = headers.get("cf-connecting-ip", "").split(",", 1)[0].strip()
+    if cf_connecting:
+        return cf_connecting, True
     forwarded = headers.get("x-forwarded-for", "")
     first = forwarded.split(",", 1)[0].strip()
     return (first or peer), True
