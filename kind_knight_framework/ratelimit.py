@@ -168,7 +168,8 @@ def check(request: Request) -> Optional[Response]:
     config = request.state.get("settings", settings)
     if not config.rate_limit_enabled:
         return None
-    if request.path.startswith(AUTH_PREFIX):
+    auth_prefix = request.state.get("auth_prefix") or AUTH_PREFIX
+    if request.path.startswith(auth_prefix):
         tier = "auth"
         limit = config.rate_limit_auth_requests
         window = config.rate_limit_auth_window

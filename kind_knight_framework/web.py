@@ -2,10 +2,46 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import parse_qs
+
+
+def _is_trusted_proxy(peer: str, trusted_proxies: Iterable[str]) -> bool:
+    for entry in trusted_proxies:
+        entry = entry.strip()
+        if not entry:
+            continue
+        if "/" in entry:
+            try:
+                if ipaddress.ip_address(peer) in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                continue
+        elif peer == entry:
+            return True
+    return False
+
+
+def resolve_client_host(
+    scope: dict, headers: dict[str, str], trusted_proxies: Iterable[str] = ()
+) -> tuple[str, bool]:
+    """Return ``(client_host, via_trusted_proxy)`` for an ASGI scope.
+
+    ``X-Forwarded-For`` is honoured only when the direct peer is a
+    configured trusted proxy; otherwise the peer address is used as-is, so
+    clients cannot spoof their identity by sending the header themselves.
+    """
+
+    client = scope.get("client")
+    peer = client[0] if client else "unknown"
+    if not _is_trusted_proxy(peer, trusted_proxies):
+        return peer, False
+    forwarded = headers.get("x-forwarded-for", "")
+    first = forwarded.split(",", 1)[0].strip()
+    return (first or peer), True
 
 
 @dataclass
@@ -22,9 +58,10 @@ class Request:
     user: dict[str, Any] | None = None
     state: dict[str, Any] = field(default_factory=dict)
     params: dict[str, str] = field(default_factory=dict)
+    trusted_proxy: bool = False
 
     @classmethod
-    def from_scope(cls, scope: dict, body: bytes) -> "Request":
+    def from_scope(cls, scope: dict, body: bytes, trusted_proxies: Iterable[str] = ()) -> "Request":
         headers: dict[str, str] = {}
         for raw_name, raw_value in scope.get("headers", []):
             name = raw_name.decode("latin-1").lower()
@@ -34,7 +71,7 @@ class Request:
                 headers[name] = f"{headers[name]}{separator}{value}"
             else:
                 headers[name] = value
-        client = scope.get("client")
+        client_host, trusted = resolve_client_host(scope, headers, trusted_proxies)
         return cls(
             method=scope.get("method", "GET").upper(),
             path=scope.get("path", "/"),
@@ -42,8 +79,9 @@ class Request:
             headers=headers,
             cookies=parse_cookie_header(headers.get("cookie", "")),
             body=body,
-            client_host=client[0] if client else "unknown",
+            client_host=client_host,
             scheme=scope.get("scheme", "http"),
+            trusted_proxy=trusted,
         )
 
     def header(self, name: str, default: str = "") -> str:
@@ -99,6 +137,20 @@ class Response:
             if key.lower() == lowered:
                 return value
         return default
+
+    def set_header(self, name: str, value: str) -> None:
+        """Set a header, replacing any existing case-variant first."""
+
+        lowered = name.lower()
+        for key in [k for k in self.headers if k.lower() == lowered]:
+            del self.headers[key]
+        self.headers[name] = value
+
+    def set_header_default(self, name: str, value: str) -> None:
+        """Set a header only when no case-variant is already present."""
+
+        if self.header(name) == "":
+            self.headers[name] = value
 
     def clone(self) -> "Response":
         """Return an independent copy (used by the response cache)."""

@@ -245,6 +245,106 @@ async def test_session_store_is_per_app(test_settings, asgi_call, tmp_path):
     assert req_a2.session["uid"] == uid
 
 
+def test_trusted_proxy_client_resolution():
+    from kind_knight_framework.web import Request as WebRequest
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "query_string": b"",
+        "headers": [(b"x-forwarded-for", b"203.0.113.9, 10.0.0.1")],
+        "client": ("10.0.0.2", 1234),
+        "scheme": "http",
+    }
+    trusted = WebRequest.from_scope(scope, b"", trusted_proxies=("10.0.0.0/8",))
+    assert trusted.client_host == "203.0.113.9"
+    assert trusted.trusted_proxy is True
+
+    untrusted = WebRequest.from_scope(scope, b"")
+    assert untrusted.client_host == "10.0.0.2"
+    assert untrusted.trusted_proxy is False
+
+
+async def test_rate_limit_behind_trusted_proxy(test_settings, asgi_call):
+    from dataclasses import replace
+
+    limited = replace(
+        test_settings,
+        trusted_proxies=("127.0.0.1",),
+        rate_limit_enabled=True,
+        rate_limit_requests=1,
+        rate_limit_window=60,
+    )
+    app = make_app(limited, validate_sessions=False)
+    # Different forwarded clients get independent buckets.
+    for forwarded in ("198.51.100.1", "198.51.100.2"):
+        status, _, _, _ = await asgi_call(
+            app, path="/missing", headers={"x-forwarded-for": forwarded}
+        )
+        assert status == 404
+    # Same forwarded client again hits its own limit.
+    status, body, _, _ = await asgi_call(
+        app, path="/missing", headers={"x-forwarded-for": "198.51.100.1"}
+    )
+    assert status == 429
+
+
+async def test_auth_prefix_rate_limit_tier(test_settings, asgi_call):
+    from dataclasses import replace
+
+    limited = replace(
+        test_settings,
+        rate_limit_enabled=True,
+        rate_limit_requests=100,
+        rate_limit_window=60,
+        rate_limit_auth_requests=1,
+        rate_limit_auth_window=60,
+    )
+    app = make_app(limited, auth_prefix="/sso/", validate_sessions=False)
+    status, _, _, _ = await asgi_call(app, path="/sso/providers")
+    assert status == 404
+    status, body, _, _ = await asgi_call(app, path="/sso/providers")
+    assert status == 429
+    assert b"Too many requests" in body
+
+
+async def test_cache_bypasses_authorization_and_no_cache(asgi_call):
+    from kind_knight_framework.cache import cached
+
+    calls = 0
+
+    @cached(ttl=60)
+    async def handler(request):
+        nonlocal calls
+        calls += 1
+        return json_response({"n": calls})
+
+    req = make_request(path="/priv", headers={"authorization": "Bearer token"})
+    first = await handler(req)
+    second = await handler(req)
+    assert calls == 2
+    assert first.headers["X-Cache"] == "BYPASS"
+    assert second.headers["X-Cache"] == "BYPASS"
+
+    req2 = make_request(path="/priv2", headers={"cache-control": "no-cache"})
+    await handler(req2)
+    await handler(req2)
+    assert calls == 4
+
+
+def test_security_headers_not_duplicated_by_case():
+    from kind_knight_framework.security import Security, SecurityConfig
+
+    from kind_knight_framework.web import Response as WebResponse
+
+    resp = WebResponse(headers={"x-frame-options": "SAMEORIGIN"})
+    Security(SecurityConfig()).apply(make_request(), resp)
+    keys = [k for k in resp.headers if k.lower() == "x-frame-options"]
+    assert keys == ["x-frame-options"]
+    assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+
+
 def test_pwa_example_assets_exist_and_exclude_auth():
     sw = (ROOT / "examples" / "pwa" / "sw.js").read_text(encoding="utf-8")
     manifest = (ROOT / "examples" / "pwa" / "manifest.webmanifest").read_text(

@@ -161,22 +161,22 @@ class Security:
         self, request: Request | None, response: Response
     ) -> Response:
         config = self.config
-        headers = response.headers
+        headers = response.headers  # case-insensitive writes via response helpers below
 
         if config.content_type_options:
-            headers.setdefault("X-Content-Type-Options", config.content_type_options)
+            response.set_header_default("X-Content-Type-Options", config.content_type_options)
         if config.frame_options:
-            headers.setdefault("X-Frame-Options", config.frame_options)
+            response.set_header_default("X-Frame-Options", config.frame_options)
         if config.referrer_policy:
-            headers.setdefault("Referrer-Policy", config.referrer_policy)
+            response.set_header_default("Referrer-Policy", config.referrer_policy)
         if config.permissions_policy:
-            headers.setdefault("Permissions-Policy", config.permissions_policy)
+            response.set_header_default("Permissions-Policy", config.permissions_policy)
         if config.cross_origin_opener_policy:
-            headers.setdefault(
+            response.set_header_default(
                 "Cross-Origin-Opener-Policy", config.cross_origin_opener_policy
             )
         if config.cross_origin_resource_policy:
-            headers.setdefault(
+            response.set_header_default(
                 "Cross-Origin-Resource-Policy", config.cross_origin_resource_policy
             )
 
@@ -186,7 +186,7 @@ class Security:
                 value += "; includeSubDomains"
             if config.hsts_preload:
                 value += "; preload"
-            headers.setdefault("Strict-Transport-Security", value)
+            response.set_header_default("Strict-Transport-Security", value)
 
         if config.csp is not None:
             nonce = (
@@ -199,17 +199,20 @@ class Security:
                 if config.csp.report_only
                 else "Content-Security-Policy"
             )
-            headers.setdefault(header, config.csp.policy(nonce))
+            response.set_header_default(header, config.csp.policy(nonce))
 
         for name, value in config.extra.items():
-            headers.setdefault(name, value)
+            response.set_header_default(name, value)
         return response
 
     @staticmethod
     def _is_https(request: Request) -> bool:
-        forwarded = request.header("x-forwarded-proto")
-        scheme = forwarded.split(",", 1)[0].strip().lower() if forwarded else ""
-        return scheme == "https" or request.scheme == "https"
+        if getattr(request, "trusted_proxy", False):
+            forwarded = request.header("x-forwarded-proto")
+            scheme = forwarded.split(",", 1)[0].strip().lower() if forwarded else ""
+            if scheme:
+                return scheme == "https"
+        return request.scheme == "https"
 
 
 def install(app: object, config: SecurityConfig | None = None) -> Security:

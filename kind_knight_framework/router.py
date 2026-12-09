@@ -67,7 +67,7 @@ class Router:
             request.params = match.groupdict()
             response = await handler(request)
             if is_head:
-                response.headers.setdefault("Content-Length", str(len(response.body)))
+                response.set_header_default("Content-Length", str(len(response.body)))
                 response.body = b""
             return response
         if allowed:
@@ -90,7 +90,8 @@ class Router:
             match = pattern.fullmatch(path)
             if not match:
                 continue
-            ws = WebSocket(scope, receive, send, match.groupdict())
+            trusted = getattr(settings, "trusted_proxies", ()) if settings is not None else ()
+            ws = WebSocket(scope, receive, send, match.groupdict(), trusted_proxies=trusted)
             if settings is not None:
                 ws.state["settings"] = settings
             if database is not None:
@@ -163,7 +164,14 @@ async def websocket_dispatch(
 class WebSocket:
     """Small, ASGI-shaped wrapper handed to WebSocket handlers."""
 
-    def __init__(self, scope: dict, receive: Callable, send: Callable, params: dict[str, str]):
+    def __init__(
+        self,
+        scope: dict,
+        receive: Callable,
+        send: Callable,
+        params: dict[str, str],
+        trusted_proxies=(),
+    ):
         self.scope = scope
         self._receive = receive
         self._send = send
@@ -180,8 +188,11 @@ class WebSocket:
             else:
                 self.headers[name] = value
         self.cookies = parse_cookie_header(self.headers.get("cookie", ""))
-        client = scope.get("client")
-        self.client_host = client[0] if client else "unknown"
+        from .web import resolve_client_host
+
+        self.client_host, self.trusted_proxy = resolve_client_host(
+            scope, self.headers, trusted_proxies
+        )
         self.session: dict[str, Any] = {}
         self.state: dict[str, Any] = {}
 

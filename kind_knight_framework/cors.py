@@ -89,22 +89,23 @@ class Cors:
     def _add_vary(self, response: Response, value: str = "Origin") -> None:
         current = response.header("Vary")
         if not current:
-            response.headers["Vary"] = value
+            response.set_header("Vary", value)
         elif value.lower() not in {part.strip().lower() for part in current.split(",")}:
-            response.headers["Vary"] = f"{current}, {value}"
+            response.set_header("Vary", f"{current}, {value}")
 
     def apply(self, request: Request, response: Response) -> Response:
         origin = self._origin(request)
         if not self._allowed(origin):
             return response
-        response.headers["Access-Control-Allow-Origin"] = self._allow_origin_value(
-            origin
+        response.set_header(
+            "Access-Control-Allow-Origin", self._allow_origin_value(origin)
         )
         if self.config.allow_credentials:
-            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.set_header("Access-Control-Allow-Credentials", "true")
         if self.config.expose_headers:
-            response.headers["Access-Control-Expose-Headers"] = ", ".join(
-                self.config.expose_headers
+            response.set_header(
+                "Access-Control-Expose-Headers",
+                ", ".join(self.config.expose_headers),
             )
         self._add_vary(response)
         return response
@@ -124,18 +125,18 @@ class Cors:
             return Response(status=204)
 
         response = Response(status=204)
-        response.headers["Access-Control-Allow-Origin"] = self._allow_origin_value(
-            origin
+        response.set_header(
+            "Access-Control-Allow-Origin", self._allow_origin_value(origin)
         )
-        response.headers["Access-Control-Allow-Methods"] = ", ".join(
-            self.config.allow_methods
+        response.set_header(
+            "Access-Control-Allow-Methods", ", ".join(self.config.allow_methods)
         )
-        response.headers["Access-Control-Allow-Headers"] = ", ".join(
-            self.config.allow_headers
+        response.set_header(
+            "Access-Control-Allow-Headers", ", ".join(self.config.allow_headers)
         )
         if self.config.allow_credentials:
-            response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Max-Age"] = str(self.config.max_age)
+            response.set_header("Access-Control-Allow-Credentials", "true")
+        response.set_header("Access-Control-Max-Age", str(self.config.max_age))
         self._add_vary(response)
         return response
 

@@ -64,6 +64,7 @@ Settings come from environment variables (a `.env` in the app directory is also 
 | `SESSION_MAX_AGE` | Session lifetime in seconds (default 14 days). |
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW` | Rate-limit controls. |
 | `RATE_LIMIT_BACKEND` | `memory` (default, per-process) or `sqlite` (shared counters for multi-worker on one host). |
+| `TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-*` headers are trusted (client IP, scheme, host). Empty = trust none. |
 | `STATIC_DIR`, `TEMPLATES_DIR` | App-relative asset directories. |
 | `CSP_ENABLED` | Enable a default CSP (`default-src 'self'`); off by default. |
 | `CSP_POLICY` | Raw CSP string; overrides `CSP_ENABLED`. |
@@ -260,7 +261,19 @@ which suits the lightweight apps this framework targets.
   `RATE_LIMIT_BACKEND=sqlite` (or pass `rate_limiter=SQLiteRateLimiter()` to
   `make_app`) to share counters through the database. Neither backend shares
   state across hosts; high-traffic multi-host apps should put a shared store
-  (e.g. Redis) in front and treat these limits as a backstop.
+  (e.g. Redis) in front and treat these limits as a backstop. The strict
+  auth tier applies under `auth_prefix` (default `/auth/`; OAuth `install()`
+  sets it from its mount prefix).
+- **Reverse proxies:** rate limiting keys on the direct peer by default, so
+  behind a proxy everyone shares the proxy's bucket. Set
+  `TRUSTED_PROXIES=10.0.0.0/8,…` (or run uvicorn with `--proxy-headers`) so
+  `X-Forwarded-For` client IPs are used. Forwarded proto/host headers are
+  honoured *only* from trusted proxies; otherwise they are ignored, so
+  clients cannot spoof scheme/host.
+- **Response cache:** `@cached` bypasses `Authorization` requests and
+  requests with `Cache-Control: no-cache/no-store`, and never stores
+  `private`/`no-store` responses — keep bearer-token endpoints out of the
+  shared cache bucket.
 - **Signed-cookie sessions** (default) are multi-worker safe as long as all
   workers share `SESSION_SECRET` and the same database (epoch revocation is
   checked against SQLite).
@@ -294,7 +307,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0a2
+pip install --pre kind-knight-framework==0.4.0a3
 ```
 
 ## Extending

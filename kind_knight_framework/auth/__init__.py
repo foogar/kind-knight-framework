@@ -224,7 +224,10 @@ def check_origin(
     allowed = bool(origin and origin in allowed_origins)
     if origin and not allowed:
         parsed = urlsplit(origin)
-        host = request.header("x-forwarded-host") or request.host
+        if getattr(request, "trusted_proxy", False):
+            host = request.header("x-forwarded-host") or request.host
+        else:
+            host = request.host
         host = host.split(",", 1)[0].strip()
         if not parsed.netloc or parsed.netloc.lower() != host.lower():
             raise HTTPError(403, "Cross-origin request refused")

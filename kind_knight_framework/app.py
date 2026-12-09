@@ -60,6 +60,7 @@ class App:
         router: Router | None = None,
         rate_limiter: Any = None,
         response_cache: Any = None,
+        auth_prefix: str = "/auth/",
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -104,6 +105,7 @@ class App:
             database=self.database,
         )
         self.response_cache = response_cache or default_cache
+        self.auth_prefix = auth_prefix if auth_prefix.endswith("/") else auth_prefix + "/"
         self.session_store = None
 
         if initialize_db:
@@ -141,7 +143,9 @@ class App:
             # Build the request before reading the body so error responses
             # (413 body-too-large, 499 disconnect) still receive security and
             # CORS headers.
-            request = Request.from_scope(scope, b"")
+            request = Request.from_scope(
+                scope, b"", trusted_proxies=getattr(self.settings, "trusted_proxies", ())
+            )
             request.state["request_id"] = (
                 request.header("x-request-id") or uuid.uuid4().hex
             )
@@ -149,6 +153,7 @@ class App:
             request.state["database"] = self.database
             request.state["session_store"] = self.session_store
             request.state["rate_limiter"] = self.rate_limiter
+            request.state["auth_prefix"] = self.auth_prefix
             if self.security is not None:
                 self.security.prepare(request)
             body = await _read_body(receive, self.max_body_bytes)
@@ -217,12 +222,10 @@ class App:
         headers: list[tuple[bytes, bytes]] = []
         body = response.body
         if request is not None and request.method == "HEAD":
-            response.headers.setdefault("Content-Length", str(len(body)))
+            response.set_header_default("Content-Length", str(len(body)))
             body = b""
-        elif body and "content-length" not in {
-            key.lower() for key in response.headers
-        }:
-            response.headers["Content-Length"] = str(len(body))
+        elif body and response.header("Content-Length") == "":
+            response.set_header("Content-Length", str(len(body)))
 
         for key, value in response.headers.items():
             headers.append((key.lower().encode("latin-1"), value.encode("latin-1")))
@@ -251,6 +254,7 @@ def make_app(
     router: Router | None = None,
     rate_limiter: Any = None,
     response_cache: Any = None,
+    auth_prefix: str = "/auth/",
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -268,6 +272,7 @@ def make_app(
         router=router,
         rate_limiter=rate_limiter,
         response_cache=response_cache,
+        auth_prefix=auth_prefix,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

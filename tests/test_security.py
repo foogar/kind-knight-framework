@@ -7,7 +7,11 @@ from kind_knight_framework.security import CspConfig, Security, SecurityConfig
 from kind_knight_framework.web import Request, Response
 
 
-def make_request(scheme: str = "http", headers: dict[str, str] | None = None) -> Request:
+def make_request(
+    scheme: str = "http",
+    headers: dict[str, str] | None = None,
+    trusted_proxy: bool = False,
+) -> Request:
     return Request(
         method="GET",
         path="/",
@@ -17,6 +21,7 @@ def make_request(scheme: str = "http", headers: dict[str, str] | None = None) ->
         body=b"",
         client_host="127.0.0.1",
         scheme=scheme,
+        trusted_proxy=trusted_proxy,
     )
 
 
@@ -36,11 +41,20 @@ def test_baseline_headers_and_hsts_scope():
         "max-age=31536000"
     )
 
+    # Forwarded headers are honoured only behind a trusted proxy...
     forwarded_response = Response()
     security.apply(
-        make_request(headers={"x-forwarded-proto": "https"}), forwarded_response
+        make_request(headers={"x-forwarded-proto": "https"}, trusted_proxy=True),
+        forwarded_response,
     )
     assert "Strict-Transport-Security" in forwarded_response.headers
+
+    # ...and ignored when the direct peer is not a trusted proxy.
+    spoofed_response = Response()
+    security.apply(
+        make_request(headers={"x-forwarded-proto": "https"}), spoofed_response
+    )
+    assert "Strict-Transport-Security" not in spoofed_response.headers
 
 
 def test_csp_nonce_and_directives():

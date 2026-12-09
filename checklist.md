@@ -182,3 +182,16 @@
 - [x] Regression tests: two apps with different database files stay isolated;
       a session store installed on one app is not honoured by the other.
 - [x] Version bump to `0.4.0a2`.
+
+## 16. Post-audit batch (trusted proxy / cache / auth prefix / headers) — done
+- [x] `TRUSTED_PROXIES` setting: client IP from `X-Forwarded-For` only when the
+      direct peer is a trusted proxy (exact IP or CIDR); forwarded proto/host
+      honoured only then (security HSTS, OAuth base URL, CSRF origin host).
+- [x] `@cached` bypasses `Authorization` and `no-cache`/`no-store` requests;
+      never stores `private`/`no-store` responses (`X-Cache: BYPASS`).
+- [x] Auth rate-limit tier follows the configured OAuth mount prefix
+      (`make_app(auth_prefix=…)`, set automatically by OAuth `install()`).
+- [x] Case-insensitive header writes (`Response.set_header[_default]`) in
+      security, CORS, logger, router, and app sending — no duplicate
+      case-variant headers.
+- [x] Version bump to `0.4.0a3`.

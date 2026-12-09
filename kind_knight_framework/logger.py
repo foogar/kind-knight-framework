@@ -57,7 +57,7 @@ class RequestLogger:
         if not request_id:
             request_id = uuid.uuid4().hex
             request.state["request_id"] = request_id
-        response.headers.setdefault("X-Request-ID", request_id)
+        response.set_header_default("X-Request-ID", request_id)
         self.logger.log(
             self.level,
             "%s %s -> %s %.1fms",

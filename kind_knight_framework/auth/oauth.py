@@ -53,8 +53,17 @@ def _base_url(request: Request) -> str:
     config = request.state.get("settings", settings)
     if config.public_base_url:
         return config.public_base_url.rstrip("/")
-    scheme = request.header("x-forwarded-proto") or request.scheme
-    host = request.header("x-forwarded-host") or request.host
+    trusted = getattr(request, "trusted_proxy", False)
+    scheme = (
+        (request.header("x-forwarded-proto").split(",", 1)[0].strip() or request.scheme)
+        if trusted
+        else request.scheme
+    )
+    host = (
+        (request.header("x-forwarded-host").split(",", 1)[0].strip() or request.host)
+        if trusted
+        else request.host
+    )
     return f"{scheme}://{host}"
 
 
@@ -392,4 +401,6 @@ def register_routes(prefix: str = "/auth", router: Router | None = None) -> None
 def install(app: Any, prefix: str = "/auth") -> None:
     router = getattr(app, "router", None) or default_router
     register_routes(prefix, router=router)
-    app.oauth_prefix = prefix.rstrip("/") or "/auth"
+    clean = prefix.rstrip("/") or "/auth"
+    app.oauth_prefix = clean
+    app.auth_prefix = clean if clean.endswith("/") else clean + "/"

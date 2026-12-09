@@ -102,6 +102,7 @@ class Settings:
     static_dir: Path
     templates_dir: Path
     session_cookie_name: str | None = None
+    trusted_proxies: tuple[str, ...] = ()
 
     @property
     def cookie_name(self) -> str:
@@ -171,6 +172,11 @@ class Settings:
             port=_int("PORT", 8000),
             static_dir=Path(os.getenv("STATIC_DIR", str(app_dir / "static"))),
             templates_dir=Path(os.getenv("TEMPLATES_DIR", str(app_dir / "templates"))),
+            trusted_proxies=tuple(
+                part.strip()
+                for part in os.getenv("TRUSTED_PROXIES", "").split(",")
+                if part.strip()
+            ),
         )
 
 

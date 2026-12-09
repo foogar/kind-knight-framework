@@ -91,21 +91,36 @@ def cached(
         async def wrapper(request: Request) -> Response:
             if request.method not in {"GET", "HEAD"}:
                 return await handler(request)
+            # Never serve/store shared cache entries for credentialed or
+            # explicitly uncacheable requests.  The default key varies only
+            # by cookie-session uid, so Authorization-authenticated traffic
+            # would otherwise share the anonymous bucket.
+            request_cc = request.header("cache-control").lower()
+            bypass = (
+                bool(request.header("authorization"))
+                or "no-cache" in request_cc
+                or "no-store" in request_cc
+            )
+            if bypass:
+                response = await handler(request)
+                response.set_header("X-Cache", "BYPASS")
+                return response
             key = (key_func or cache_key)(request)
             hit = store.get(key)
             if hit is not None:
-                hit.headers["X-Cache"] = "HIT"
+                hit.set_header("X-Cache", "HIT")
                 return hit
             response = await handler(request)
+            response_cc = response.header("cache-control").lower()
             cacheable = (
                 response.status == 200
                 and not response.cookies
-                and "no-store"
-                not in response.header("cache-control").lower()
+                and "no-store" not in response_cc
+                and "private" not in response_cc
             )
             if cacheable:
                 store.set(key, response, ttl)
-            response.headers["X-Cache"] = "MISS"
+            response.set_header("X-Cache", "MISS")
             return response
 
         return wrapper
