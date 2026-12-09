@@ -8,6 +8,7 @@ router; they are deprecated in favour of per-app routers.
 
 from __future__ import annotations
 
+import inspect as _inspect
 import re
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 from urllib.parse import parse_qs
@@ -65,7 +66,12 @@ class Router:
                 allowed.add(method)
                 continue
             request.params = match.groupdict()
-            response = await handler(request)
+            result = handler(request)
+            if _inspect.isawaitable(result):
+                result = await result
+            if not isinstance(result, Response):
+                raise HTTPError(500, "Internal server error")
+            response = result
             if is_head:
                 response.set_header_default("Content-Length", str(len(response.body)))
                 response.body = b""
@@ -97,6 +103,15 @@ class Router:
             if database is not None:
                 ws.state["database"] = database
             ws.state["session_store"] = session_store
+            try:
+                from .auth import check_origin
+
+                check_origin(ws)  # type: ignore[arg-type]
+            except HTTPError as exc:
+                await ws.close(1008, exc.detail)
+                return
+            except Exception:
+                pass
             try:
                 from .auth import load_session
 
@@ -198,6 +213,10 @@ class WebSocket:
 
     def header(self, name: str, default: str = "") -> str:
         return self.headers.get(name.lower(), default)
+
+    @property
+    def host(self) -> str:
+        return self.headers.get("host") or "localhost"
 
     async def accept(
         self, subprotocol: str | None = None, headers: list[tuple[bytes, bytes]] | None = None

@@ -194,6 +194,8 @@ async def test_two_apps_isolated_databases(test_settings, asgi_call, tmp_path):
     who(router_b)
     app_a = make_app(settings_a, router=router_a, validate_sessions=False)
     app_b = make_app(settings_b, router=router_b, validate_sessions=False)
+    app_a.ensure_initialized()
+    app_b.ensure_initialized()
     assert app_a.database is not app_b.database
     assert app_a.database.db_path != app_b.database.db_path
 
@@ -216,6 +218,7 @@ async def test_session_store_is_per_app(test_settings, asgi_call, tmp_path):
     settings_b = replace(test_settings, database_path=tmp_path / "sb.db")
     app_a = make_app(settings_a, validate_sessions=False)
     app_b = make_app(settings_b, validate_sessions=False)
+    app_a.ensure_initialized()
 
     store_a = sessions.install(app_a)
     assert app_a.session_store is store_a
@@ -367,6 +370,153 @@ def test_security_headers_not_duplicated_by_case():
     keys = [k for k in resp.headers if k.lower() == "x-frame-options"]
     assert keys == ["x-frame-options"]
     assert resp.headers["x-frame-options"] == "SAMEORIGIN"
+
+
+def test_env_precedence_package_then_app(tmp_path, monkeypatch):
+    from kind_knight_framework.config import load_env_file
+
+    monkeypatch.delenv("KK_TEST_KEY", raising=False)
+    monkeypatch.delenv("KK_REAL_KEY", raising=False)
+    (tmp_path / "pkg.env").write_text("KK_TEST_KEY=package\n", encoding="utf-8")
+    (tmp_path / "app.env").write_text(
+        "KK_TEST_KEY=app\nKK_REAL_KEY=from-app-file\n", encoding="utf-8"
+    )
+    import os
+
+    os.environ["KK_REAL_KEY"] = "real-env"  # real env must win over files
+    pkg_keys = load_env_file(tmp_path / "pkg.env")
+    load_env_file(tmp_path / "app.env", override_keys=pkg_keys)
+    assert os.environ["KK_TEST_KEY"] == "app"
+    assert os.environ["KK_REAL_KEY"] == "real-env"
+
+
+def test_sqlite_limiter_global_sweep(test_settings):
+    from kind_knight_framework import database as dbmod
+
+    limiter = SQLiteRateLimiter()
+    limiter.check("general", "ip:old", 5, 60)
+    with dbmod.default_database().connection() as conn:
+        conn.execute(
+            "INSERT INTO rate_limit_events (tier, bucket_key, ts) VALUES (?, ?, ?)",
+            ("general", "ip:stale", time.time() - 10000),
+        )
+    limiter._last_sweep = 0  # force sweep on next check
+    limiter.check("general", "ip:new", 5, 60)
+    with dbmod.default_database().connection() as conn:
+        stale = conn.execute(
+            "SELECT COUNT(*) AS n FROM rate_limit_events WHERE bucket_key = 'ip:stale'"
+        ).fetchone()["n"]
+    assert stale == 0
+
+
+async def test_websocket_origin_checked(test_settings):
+    from kind_knight_framework.router import Router as _Router
+
+    router = _Router()
+    accepted = []
+
+    @router.websocket(r"/ws")
+    async def handler(ws):
+        accepted.append(True)
+        await ws.accept()
+
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "websocket",
+        "path": "/ws",
+        "query_string": b"",
+        "headers": [(b"host", b"example.test"), (b"origin", b"https://evil.test")],
+        "client": ("127.0.0.1", 1),
+    }
+    await router.websocket_dispatch(scope, receive, send)
+    assert accepted == []
+    assert sent and sent[0]["type"] == "websocket.close"
+
+
+async def test_route_handler_contract():
+    import pytest
+
+    from kind_knight_framework.router import Router as _Router
+    from kind_knight_framework.web import HTTPError as _HTTPError
+
+    router = _Router()
+
+    @router.route("GET", r"/none")
+    async def none_handler(request):
+        return None
+
+    @router.route("GET", r"/sync")
+    def sync_handler(request):
+        return json_response({"ok": True})
+
+    with pytest.raises(_HTTPError) as exc:
+        await router.dispatch(make_request(path="/none"))
+    assert exc.value.status == 500
+
+    response = await router.dispatch(make_request(path="/sync"))
+    assert response.status == 200
+
+
+def test_epoch_cache_hits_db_once(test_settings, monkeypatch):
+    from dataclasses import replace
+
+    from kind_knight_framework import auth, database
+
+    settings = replace(test_settings, session_epoch_cache_ttl=60)
+    uid = database.create_user("cache@example.com", "Cache")
+    response = make_request(state={"settings": settings, "database": database.default_database()})
+    from kind_knight_framework.web import Response as _Resp
+
+    start_resp = _Resp()
+    auth.start_session(start_resp, uid, config=settings)
+    cookie = start_resp.cookies[0].split(";", 1)[0]
+    name, value = cookie.split("=", 1)
+
+    calls = {"n": 0}
+    original = database.default_database().session_epoch
+
+    def counting(user_id):
+        calls["n"] += 1
+        return original(user_id)
+
+    monkeypatch.setattr(database.default_database(), "session_epoch", counting)
+    auth._invalidate_epoch_cache()
+    for _ in range(3):
+        req = make_request(
+            cookies={name: value},
+            state={"settings": settings, "database": database.default_database()},
+        )
+        auth.load_session(req)
+        assert req.session["uid"] == uid
+    assert calls["n"] == 1
+
+
+def test_static_range_requests(tmp_path):
+    from kind_knight_framework.static import serve_static
+
+    (tmp_path / "data.txt").write_text("0123456789", encoding="utf-8")
+    req = make_request(path="/static/data.txt", headers={"range": "bytes=2-5"})
+    resp = serve_static(req, "data.txt", base_dir=tmp_path)
+    assert resp.status == 206
+    assert resp.body == b"2345"
+    assert resp.headers["Content-Range"] == "bytes 2-5/10"
+    assert resp.headers["Accept-Ranges"] == "bytes"
+
+    suffix_req = make_request(path="/static/data.txt", headers={"range": "bytes=-3"})
+    resp = serve_static(suffix_req, "data.txt", base_dir=tmp_path)
+    assert resp.status == 206 and resp.body == b"789"
+
+    bad_req = make_request(path="/static/data.txt", headers={"range": "bytes=50-60"})
+    resp = serve_static(bad_req, "data.txt", base_dir=tmp_path)
+    assert resp.status == 416
+    assert resp.headers["Content-Range"] == "bytes */10"
 
 
 def test_pwa_example_assets_exist_and_exclude_auth():

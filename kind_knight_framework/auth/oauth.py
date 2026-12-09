@@ -133,6 +133,11 @@ def _clear_oauth_cookies(
         )
 
 
+def _home_for(request: Request) -> str:
+    home = request.state.get("oauth_home") if request is not None else None
+    return home if isinstance(home, str) and home else "/"
+
+
 def _provider_or_404(name: str):
     try:
         return get_provider(name)
@@ -300,7 +305,11 @@ async def callback(request: Request) -> Response:
         if raw_next
         else None
     )
-    next_url = _safe_next(next_payload.get("next") if next_payload else "")
+    next_url = (
+        _safe_next(next_payload.get("next"))
+        if next_payload and next_payload.get("next")
+        else _home_for(request)
+    )
 
     epoch = _db_for(request).session_epoch(user_id) or 0
     response = redirect(next_url)
@@ -318,7 +327,7 @@ async def callback(request: Request) -> Response:
 async def logout(request: Request) -> Response:
     if request.session:
         require_csrf(request)
-    response = redirect("/")
+    response = redirect(_home_for(request))
     end_session(response, request)
     return response
 
@@ -338,7 +347,7 @@ async def logout_all(request: Request) -> Response:
     )
     if store is not None:
         store.revoke_all(uid)
-    response = redirect("/")
+    response = redirect(_home_for(request))
     end_session(response, request)
     return response
 
@@ -355,7 +364,7 @@ async def unlink(request: Request) -> Response:
         raise HTTPError(400, "Cannot unlink the last login method")
     if not db.unlink_account(uid, provider):
         raise HTTPError(404, "That provider is not linked")
-    return redirect("/")
+    return redirect(_home_for(request))
 
 
 async def me(request: Request) -> Response:
@@ -398,9 +407,11 @@ def register_routes(prefix: str = "/auth", router: Router | None = None) -> None
     target.route("GET", rf"{prefix}/me")(me)
 
 
-def install(app: Any, prefix: str = "/auth") -> None:
+def install(app: Any, prefix: str = "/auth", home: str | None = None) -> None:
     router = getattr(app, "router", None) or default_router
     register_routes(prefix, router=router)
     clean = prefix.rstrip("/") or "/auth"
     app.oauth_prefix = clean
     app.auth_prefix = clean if clean.endswith("/") else clean + "/"
+    if home:
+        app.oauth_home = home

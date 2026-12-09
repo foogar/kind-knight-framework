@@ -43,7 +43,7 @@ uvicorn myapp:app
 ## Features
 
 - **Router** – per-app `Router` with decorator-based HTTP routing, path parameters, 405 responses, and WebSocket support (legacy global decorators remain as a deprecated shim).
-- **Static** – serve files from the app's `static` directory with ETag support and in-memory caching.
+- **Static** – serve files from the app's `static` directory with ETag support, single-range (`Range`) responses, and in-memory caching.
 - **Auth** – signed-cookie sessions, CSRF validation (header, form field, or JSON field), and epoch-based revocation.
 - **Rate limit** – sliding-window per-user/IP limiter.
 - **SQLite** – connection helpers, pragma settings, schema migrations, users, and OAuth account storage.
@@ -65,6 +65,7 @@ Settings come from environment variables (a `.env` in the app directory is also 
 | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_REQUESTS`, `RATE_LIMIT_WINDOW` | Rate-limit controls. |
 | `RATE_LIMIT_BACKEND` | `memory` (default, per-process) or `sqlite` (shared counters for multi-worker on one host). |
 | `TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-*` headers are trusted (client IP, scheme, host). Empty = trust none. |
+| `SESSION_EPOCH_CACHE_SECONDS` | How long session-epoch lookups are cached in-process (default 5; 0 disables). Revocation still applies immediately in-process and within the TTL elsewhere. |
 | `STATIC_DIR`, `TEMPLATES_DIR` | App-relative asset directories. |
 | `CSP_ENABLED` | Enable a default CSP (`default-src 'self'`); off by default. |
 | `CSP_POLICY` | Raw CSP string; overrides `CSP_ENABLED`. |
@@ -121,7 +122,9 @@ Pass `next` to return to a local path after login, e.g.
 signed cookie and only local absolute paths are accepted, so it cannot become an
 open redirect.
 
-Optional OIDC `id_token` verification is available through the `oauth-oidc` extra.
+Optional OIDC `id_token` verification is available through the `oauth-oidc` extra (JWKS clients are cached per endpoint).
+
+After login/logout/unlink the app redirects to `oauth_home` (default `/`, set via `make_app(oauth_home="/app")` or `install_oauth(app, home="/app")`), unless a validated local `next` path was supplied.
 
 ### WebSockets
 
@@ -313,6 +316,12 @@ which suits the lightweight apps this framework targets.
 
 SQLite uses WAL mode with a busy timeout, but it has a single writer: keep
 write-heavy/multi-host scaling out of scope for this framework tier.
+Database creation/migrations run at ASGI lifespan startup (or on first
+request if no lifespan is sent), not at import/construction time; call
+`app.ensure_initialized()` explicitly when using `app.database` outside a
+request lifecycle. The SQLite rate limiter periodically sweeps expired rows
+for all keys. WebSocket handshakes are origin-checked the same way as HTTP
+CSRF origin checks.
 
 ## Versioning
 
@@ -328,7 +337,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0a4
+pip install --pre kind-knight-framework==0.4.0a5
 ```
 
 ## Extending

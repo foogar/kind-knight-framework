@@ -383,7 +383,14 @@ class Database:
             row = conn.execute(
                 "SELECT session_epoch FROM users WHERE id = ?", (user_id,)
             ).fetchone()
-            return int(row["session_epoch"]) if row else 0
+            value = int(row["session_epoch"]) if row else 0
+        try:
+            from .auth import _invalidate_epoch_cache
+
+            _invalidate_epoch_cache(self.db_path, int(user_id))
+        except Exception:
+            pass
+        return value
 
 
     # OAuth account helpers

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import threading
 import time
 import uuid
 from typing import Any, Awaitable, Callable, Mapping, Union
@@ -61,6 +62,7 @@ class App:
         rate_limiter: Any = None,
         response_cache: Any = None,
         auth_prefix: str = "/auth/",
+        oauth_home: str = "/",
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -106,15 +108,27 @@ class App:
         )
         self.response_cache = response_cache or default_cache
         self.auth_prefix = auth_prefix if auth_prefix.endswith("/") else auth_prefix + "/"
+        self.oauth_home = oauth_home or "/"
         self.session_store = None
+        # Database initialisation is deferred to lifespan startup (or the
+        # first request) instead of happening at import/construction time.
+        self._initialize_db = initialize_db
+        self._db_initialized = False
+        self._init_lock = threading.Lock()
 
-        if initialize_db:
-            self.database.init_db(extra_migrations=migrations)
+    def ensure_initialized(self) -> None:
+        if not self._initialize_db:
+            return
+        with self._init_lock:
+            if not self._db_initialized:
+                self.database.init_db(extra_migrations=self.migrations)
+                self._db_initialized = True
 
     async def _lifespan(self, receive: Callable, send: Callable) -> None:
         while True:
             event = await receive()
             if event.get("type") == "lifespan.startup":
+                self.ensure_initialized()
                 await send({"type": "lifespan.startup.complete"})
             elif event.get("type") == "lifespan.shutdown":
                 await send({"type": "lifespan.shutdown.complete"})
@@ -125,6 +139,7 @@ class App:
             await self._lifespan(receive, send)
             return
         if scope.get("type") == "websocket":
+            self.ensure_initialized()
             await self.router.websocket_dispatch(
                 scope,
                 receive,
@@ -140,6 +155,7 @@ class App:
         started = time.perf_counter()
         request: Request | None = None
         try:
+            self.ensure_initialized()
             # Build the request before reading the body so error responses
             # (413 body-too-large, 499 disconnect) still receive security and
             # CORS headers.
@@ -154,6 +170,7 @@ class App:
             request.state["session_store"] = self.session_store
             request.state["rate_limiter"] = self.rate_limiter
             request.state["auth_prefix"] = self.auth_prefix
+            request.state["oauth_home"] = self.oauth_home
             if self.security is not None:
                 self.security.prepare(request)
             body = await _read_body(receive, self.max_body_bytes)
@@ -255,6 +272,7 @@ def make_app(
     rate_limiter: Any = None,
     response_cache: Any = None,
     auth_prefix: str = "/auth/",
+    oauth_home: str = "/",
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -273,6 +291,7 @@ def make_app(
         rate_limiter=rate_limiter,
         response_cache=response_cache,
         auth_prefix=auth_prefix,
+        oauth_home=oauth_home,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

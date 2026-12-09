@@ -78,15 +78,55 @@ def serve_static(
     data, content_type, etag = found
     if request.header("if-none-match") == etag:
         return Response(304, headers={"ETag": etag, "Cache-Control": cache_control})
-    return Response(
-        status=200,
-        body=data,
-        headers={
-            "Content-Type": content_type,
-            "ETag": etag,
-            "Cache-Control": cache_control,
-        },
-    )
+
+    headers = {
+        "Content-Type": content_type,
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "Accept-Ranges": "bytes",
+    }
+    ranged = _apply_range(request, data)
+    if ranged is not None:
+        status, body, extra_headers = ranged
+        headers.update(extra_headers)
+        return Response(status=status, body=body, headers=headers)
+    return Response(status=200, body=data, headers=headers)
+
+
+def _apply_range(request: Request, data: bytes):
+    """Handle a single ``Range: bytes=...`` request.
+
+    Returns ``(status, body, headers)`` for 206/416, or ``None`` to serve
+    the full body (absent, malformed, or multi-range requests).
+    """
+
+    raw = request.header("range").strip()
+    if not raw.lower().startswith("bytes="):
+        return None
+    spec = raw[6:].strip()
+    if "," in spec:
+        return None  # multi-range: fall back to full representation
+    size = len(data)
+    if size == 0:
+        return 416, b"", {"Content-Range": "bytes */0"}
+    try:
+        if spec.startswith("-"):
+            suffix = int(spec[1:])
+            if suffix <= 0:
+                raise ValueError
+            start = max(0, size - suffix)
+            end = size - 1
+        else:
+            start_text, _, end_text = spec.partition("-")
+            start = int(start_text)
+            end = int(end_text) if end_text.strip() else size - 1
+    except ValueError:
+        return None
+    if start < 0 or start >= size or end < start:
+        return 416, b"", {"Content-Range": f"bytes */{size}"}
+    end = min(end, size - 1)
+    body = data[start : end + 1]
+    return 206, body, {"Content-Range": f"bytes {start}-{end}/{size}"}
 
 
 def clear_static_cache() -> None:

@@ -15,13 +15,20 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def load_env_file(path: Path) -> None:
-    """Load simple ``KEY=VALUE`` pairs without overwriting existing vars."""
+def load_env_file(path: Path, *, override_keys: set[str] | None = None) -> set[str]:
+    """Load simple ``KEY=VALUE`` pairs.
 
+    Existing environment variables always win, except keys named in
+    ``override_keys`` (used so an app `.env` can override values previously
+    set from the package `.env`, but never real environment variables).
+    Returns the set of keys actually set from this file.
+    """
+
+    set_keys: set[str] = set()
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        return
+        return set_keys
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -36,12 +43,18 @@ def load_env_file(path: Path) -> None:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         if key:
-            os.environ.setdefault(key, value)
+            if key in os.environ and not (override_keys and key in override_keys):
+                continue
+            os.environ[key] = value
+            set_keys.add(key)
+    return set_keys
 
 
-# Package-level defaults first, then the working directory (app) can override.
-load_env_file(BASE_DIR / ".env")
-load_env_file(Path.cwd() / ".env")
+# Package-level defaults first, then the working directory (app) can override
+# those package values — but real environment variables always win.
+_preexisting_env = set(os.environ)
+_package_env_keys = load_env_file(BASE_DIR / ".env")
+load_env_file(Path.cwd() / ".env", override_keys=_package_env_keys - _preexisting_env)
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -103,6 +116,7 @@ class Settings:
     templates_dir: Path
     session_cookie_name: str | None = None
     trusted_proxies: tuple[str, ...] = ()
+    session_epoch_cache_ttl: int = 5
 
     @property
     def cookie_name(self) -> str:
@@ -177,6 +191,7 @@ class Settings:
                 for part in os.getenv("TRUSTED_PROXIES", "").split(",")
                 if part.strip()
             ),
+            session_epoch_cache_ttl=_int("SESSION_EPOCH_CACHE_SECONDS", 5, minimum=0),
         )
 
 

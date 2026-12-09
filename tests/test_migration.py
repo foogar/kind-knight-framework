@@ -167,11 +167,12 @@ def test_make_app_runs_app_migrations(test_settings):
     def extra(conn):
         conn.execute("CREATE TABLE app_via_app (id INTEGER)")
 
-    make_app(
+    app = make_app(
         test_settings,
         migrations={6: extra},
         validate_sessions=False,
     )
+    app.ensure_initialized()
     with database.connection() as conn:
         tables = {
             row[0]
@@ -200,7 +201,8 @@ def test_make_app_migrates_on_startup(test_settings, tmp_path):
     )
     conn.close()
 
-    make_app(old_settings, validate_sessions=False)
+    app = make_app(old_settings, validate_sessions=False)
+    app.ensure_initialized()  # lifespan startup / first request trigger
     user = database.user_by_email("startup@example.com")
     assert user is not None
     account = database.find_oauth_account("google", "startup-subject")

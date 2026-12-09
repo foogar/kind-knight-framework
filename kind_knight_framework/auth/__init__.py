@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
 import time
 from typing import Any, Dict
 from urllib.parse import urlsplit
@@ -104,6 +105,26 @@ def _database_for(request: Request | None = None):
     return default_database()
 
 
+# Short-TTL epoch cache: avoids a DB hit on every authenticated request.
+# Revocation via bump_session_epoch invalidates immediately in-process;
+# other processes see the bump within the TTL (default 5s, 0 disables).
+_epoch_cache: dict[tuple[str, int], tuple[int, float]] = {}
+_epoch_cache_lock = threading.Lock()
+
+
+def _invalidate_epoch_cache(db_path: str | None = None, uid: int | None = None) -> None:
+    with _epoch_cache_lock:
+        if db_path is None and uid is None:
+            _epoch_cache.clear()
+            return
+        for key in [
+            k
+            for k in _epoch_cache
+            if (db_path is None or k[0] == db_path) and (uid is None or k[1] == uid)
+        ]:
+            del _epoch_cache[key]
+
+
 def load_session(request: Request, *, validate_epoch: bool = True) -> None:
     store = _session_store(request)
     if store is not None:
@@ -122,7 +143,21 @@ def load_session(request: Request, *, validate_epoch: bool = True) -> None:
     if not isinstance(payload.get("uid"), int):
         return
     if validate_epoch:
-        expected = _database_for(request).session_epoch(payload["uid"])
+        db = _database_for(request)
+        ttl = int(getattr(cfg, "session_epoch_cache_ttl", 0) or 0)
+        key = (db.db_path, int(payload["uid"]))
+        expected: int | None = None
+        now_mono = time.monotonic()
+        if ttl > 0:
+            with _epoch_cache_lock:
+                cached = _epoch_cache.get(key)
+                if cached and cached[1] > now_mono:
+                    expected = cached[0]
+        if expected is None:
+            expected = db.session_epoch(payload["uid"])
+            if ttl > 0 and expected is not None:
+                with _epoch_cache_lock:
+                    _epoch_cache[key] = (int(expected), now_mono + ttl)
         if expected is None or int(payload.get("epoch", 0)) != int(expected):
             return
     request.session = payload

@@ -202,3 +202,18 @@
 - [x] README Cloudflare Tunnel recipe: loopback bind, `TRUSTED_PROXIES=127.0.0.1,::1`,
       `SESSION_COOKIE_SECURE=1`, explicit `PUBLIC_BASE_URL`.
 - [x] Version bump to `0.4.0a4`.
+
+## 18. Post-audit sweep + backlog batch — done
+- [x] SQLite rate limiter: periodic global sweep of expired events (all keys).
+- [x] WebSocket handshake reuses `check_origin` (cross-site upgrades rejected).
+- [x] Route handler contract: sync/async `Response` only; otherwise generic 500.
+- [x] `.env` precedence: app `.env` overrides package `.env`, never real env vars.
+- [x] Session-epoch cache (default 5s, `SESSION_EPOCH_CACHE_SECONDS=0` disables;
+      `bump_session_epoch` invalidates in-process immediately).
+- [x] OIDC JWKS clients cached per endpoint.
+- [x] Static single-range responses (`206`/`416`, `Accept-Ranges`); true
+      streaming remains deferred (`Response` bodies are in-memory).
+- [x] DB init deferred to lifespan startup / first request (`ensure_initialized()`).
+- [x] OAuth home configurable (`oauth_home` / `install(..., home=...)`).
+- [x] CI matrix covers Python 3.10–3.13.
+- [x] Version bump to `0.4.0a5`.

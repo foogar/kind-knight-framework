@@ -82,6 +82,8 @@ class SQLiteRateLimiter:
     def __init__(self, database=None) -> None:
         self._database = database
         self._ensured = False
+        self._last_sweep = time.monotonic()
+        self._max_window = 0
 
     def _db(self):
         if self._database is not None:
@@ -112,9 +114,19 @@ class SQLiteRateLimiter:
 
         now = time.time()
         cutoff = now - window
+        self._max_window = max(self._max_window, window)
         with self._db().connection() as conn:
             self._ensure(conn)
             with transaction(conn):
+                # Periodic global sweep: expired rows for keys that never
+                # return would otherwise accumulate forever.
+                mono = time.monotonic()
+                if mono - self._last_sweep > SWEEP_INTERVAL_SECONDS:
+                    conn.execute(
+                        "DELETE FROM rate_limit_events WHERE ts <= ?",
+                        (now - self._max_window,),
+                    )
+                    self._last_sweep = mono
                 conn.execute(
                     "DELETE FROM rate_limit_events "
                     "WHERE tier = ? AND bucket_key = ? AND ts <= ?",

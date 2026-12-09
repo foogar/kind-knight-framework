@@ -4,10 +4,25 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger("kind_knight_framework.oauth")
+
+_jwks_clients: dict[str, Any] = {}
+_jwks_lock = threading.Lock()
+
+
+def _jwks_client(jwt_module: Any, jwks_uri: str) -> Any:
+    """Return a cached PyJWKClient (it caches fetched keys internally)."""
+
+    with _jwks_lock:
+        client = _jwks_clients.get(jwks_uri)
+        if client is None:
+            client = jwt_module.PyJWKClient(jwks_uri)
+            _jwks_clients[jwks_uri] = client
+        return client
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from ..._lazy import lazy_import
@@ -216,7 +231,7 @@ class OAuthProvider:
                 f"Provider '{self.name}' does not expose an id_token JWKS endpoint"
             )
         jwt = lazy_import("jwt", feature="oauth-oidc")
-        signing_key = jwt.PyJWKClient(self.jwks_uri).get_signing_key_from_jwt(token)
+        signing_key = _jwks_client(jwt, self.jwks_uri).get_signing_key_from_jwt(token)
         options = {"verify_iss": bool(self.issuer), "require": ["exp", "iat", "aud"]}
         kwargs: dict[str, Any] = {
             "algorithms": ["RS256"],
