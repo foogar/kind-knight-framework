@@ -519,6 +519,15 @@ def test_static_range_requests(tmp_path):
     assert resp.headers["Content-Range"] == "bytes */10"
 
 
+def test_deployment_snippets_exist():
+    base = ROOT / "examples" / "deployment"
+    for name in ("Dockerfile", "docker-compose.yml", "kind-knight.service", "cloudflared-config.yml", "README.md"):
+        assert (base / name).is_file(), name
+    compose = (base / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "127.0.0.1:8000:8000" in compose
+    assert "TRUSTED_PROXIES" in compose
+
+
 def test_pwa_example_assets_exist_and_exclude_auth():
     sw = (ROOT / "examples" / "pwa" / "sw.js").read_text(encoding="utf-8")
     manifest = (ROOT / "examples" / "pwa" / "manifest.webmanifest").read_text(

@@ -1,0 +1,22 @@
+# Host deployment (no Docker): install to /opt/myapp, copy this unit to
+# /etc/systemd/system/, then: systemctl daemon-reload && systemctl enable --now kind-knight
+[Unit]
+Description=Kind Knight app (uvicorn)
+After=network.target cloudflared.service
+Wants=cloudflared.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/myapp
+EnvironmentFile=/opt/myapp/.env
+ExecStart=/opt/myapp/.venv/bin/uvicorn myapp.main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+# Basic hardening, adjust to your app's needs:
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/myapp
+
+[Install]
+WantedBy=multi-user.target

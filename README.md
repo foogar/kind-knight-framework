@@ -151,8 +151,10 @@ async def form(request):
     return templates.render("form.html", request=request)
 ```
 
-`csrf_field()` is available inside templates and renders a hidden input using the session token. `require_csrf(request)` accepts the token from `X-CSRF-Token`, a form field, or a JSON field, and also rejects browser requests whose `Origin` or `Sec-Fetch-Site` indicates another site. For a credentialed CORS client, pass the allowed origins:
+`csrf_field()` is available inside templates and renders a hidden input using the session token. `require_csrf(request)` accepts the token from `X-CSRF-Token`, a form field (including `multipart/form-data` fields), or a JSON field, and also rejects browser requests whose `Origin` or `Sec-Fetch-Site` indicates another site. For a credentialed CORS client, pass the allowed origins:
 `require_csrf(request, allowed_origins=("https://app.example",))`.
+
+File uploads: `request.multipart()` returns `(fields, files)` where each file is an `UploadedFile(filename, content_type, body)`; `request.form()` returns just the text fields for urlencoded and multipart bodies. Bodies are buffered subject to `make_app(max_body_bytes=…)` (default 1 MiB) — raise it deliberately for upload endpoints.
 
 ### Error handlers
 
@@ -323,6 +325,28 @@ request lifecycle. The SQLite rate limiter periodically sweeps expired rows
 for all keys. WebSocket handshakes are origin-checked the same way as HTTP
 CSRF origin checks.
 
+### Testing your app
+
+`kind_knight_framework.testing.TestClient` drives any ASGI app in-process —
+no extra dependencies, cookie persistence included, lifespan handled:
+
+```python
+from kind_knight_framework.testing import TestClient
+
+async with TestClient(app) as client:
+    res = await client.get("/health")
+    assert res.status == 200
+    res = await client.post("/notes", data={"title": "hi", "csrf": token})
+    assert res.status == 303
+```
+
+### Example app and deployment
+
+- `examples/mini_app/` — a complete runnable app (sessions, CSRF forms,
+  multipart upload, static files, health) with run instructions.
+- `examples/deployment/` — Dockerfile, Compose + Cloudflare Tunnel setup,
+  systemd unit, and tunnel config snippets to adapt.
+
 ## Versioning
 
 Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
@@ -337,7 +361,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0a5
+pip install --pre kind-knight-framework==0.4.0b1
 ```
 
 ## Extending

@@ -1,0 +1,33 @@
+# App + Cloudflare Tunnel on one host.
+#
+# The app port is published on loopback only, and cloudflared runs with
+# host networking so it reaches the app at 127.0.0.1 — matching
+# TRUSTED_PROXIES=127.0.0.1,::1 in .env. The tunnel is the only ingress;
+# nothing else should reach the app port.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/app.db
+      # In this snippet uvicorn listens on 0.0.0.0 inside the container,
+      # but the published port below is loopback-only on the host.
+      TRUSTED_PROXIES: "127.0.0.1,::1"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - app-data:/data
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    network_mode: host
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  app-data:

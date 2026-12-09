@@ -217,3 +217,14 @@
 - [x] OAuth home configurable (`oauth_home` / `install(..., home=...)`).
 - [x] CI matrix covers Python 3.10–3.13.
 - [x] Version bump to `0.4.0a5`.
+
+## 19. Completeness bundle (example app, test client, uploads, deployment) — done
+- [x] `kind_knight_framework.testing.TestClient` (cookies, lifespan, no extra deps).
+- [x] Multipart form parsing (`Request.multipart()`, `UploadedFile`; `form()` covers both).
+- [x] Runnable `examples/mini_app/` (sessions, CSRF, upload, static, health) +
+      end-to-end test through `TestClient`.
+- [x] Deployment snippets in `examples/deployment/` (Dockerfile, Compose+tunnel,
+      systemd unit, cloudflared config) with README guidance.
+- [x] README: testing section, multipart notes, example/deployment pointers.
+- [x] Version bump to `0.4.0b1` (beta for downstream soak before stable `0.4.0`;
+      shim removal stays scheduled for `0.5.0`).

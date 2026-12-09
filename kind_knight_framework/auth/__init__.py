@@ -228,6 +228,11 @@ def _csrf_token(request: Request) -> str:
     if token:
         return token
     content_type = request.content_type
+    if content_type.startswith("multipart/"):
+        try:
+            return request.form().get("csrf", "")
+        except HTTPError:
+            return ""
     if content_type == "application/x-www-form-urlencoded":
         try:
             return request.form().get("csrf", "")

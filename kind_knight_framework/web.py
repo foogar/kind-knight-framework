@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 from urllib.parse import parse_qs
@@ -114,12 +115,11 @@ class Request:
             raise HTTPError(400, "Malformed JSON body") from None
 
     def form(self) -> dict[str, str]:
-        """Parse an ``application/x-www-form-urlencoded`` body.
+        """Parse form fields from urlencoded or multipart bodies."""
 
-        Only the common HTML form encoding is supported.  Multipart forms can be
-        added later without changing this API.
-        """
-
+        if self.content_type.startswith("multipart/"):
+            fields, _files = self.multipart()
+            return fields
         if self.content_type != "application/x-www-form-urlencoded":
             raise HTTPError(415, "Unsupported form content type")
         try:
@@ -128,6 +128,93 @@ class Request:
             raise HTTPError(400, "Malformed form body") from None
         parsed = parse_qs(text, keep_blank_values=True)
         return {key: values[-1] for key, values in parsed.items()}
+
+    def multipart(self) -> tuple[dict[str, str], dict[str, "UploadedFile"]]:
+        """Parse a ``multipart/form-data`` body into fields and files.
+
+        Minimal parser for ordinary browser forms: text fields and single
+        file uploads.  Bodies are already fully buffered by the app
+        pipeline (subject to ``max_body_bytes``).
+        """
+
+        if not self.content_type.startswith("multipart/form-data"):
+            raise HTTPError(415, "Unsupported multipart content type")
+        match = re.search(r"boundary=([^;]+)", self.header("content-type"), re.I)
+        if not match:
+            raise HTTPError(400, "Missing multipart boundary")
+        boundary = match.group(1).strip().strip('"')
+        if not boundary:
+            raise HTTPError(400, "Missing multipart boundary")
+        delimiter = b"--" + boundary.encode("utf-8")
+
+        fields: dict[str, str] = {}
+        files: dict[str, UploadedFile] = {}
+        for segment in self.body.split(delimiter)[1:]:
+            if segment.startswith(b"--"):
+                break
+            if segment.startswith(b"\r\n"):
+                segment = segment[2:]
+            elif segment.startswith(b"\n"):
+                segment = segment[1:]
+            if segment.endswith(b"\r\n"):
+                segment = segment[:-2]
+            elif segment.endswith(b"\n"):
+                segment = segment[:-1]
+
+            split_at = segment.find(b"\r\n\r\n")
+            sep_len = 4
+            if split_at < 0:
+                split_at = segment.find(b"\n\n")
+                sep_len = 2
+            if split_at < 0:
+                continue
+            header_text = segment[:split_at].decode("utf-8", errors="replace")
+            part_body = segment[split_at + sep_len :]
+
+            part_headers: dict[str, str] = {}
+            for line in header_text.splitlines():
+                if ":" not in line:
+                    continue
+                key, value = line.split(":", 1)
+                part_headers[key.strip().lower()] = value.strip()
+
+            disposition = part_headers.get("content-disposition", "")
+            params = {
+                m.group(1).lower(): m.group(2)
+                for m in re.finditer(r'(\w+)="([^"]*)"', disposition)
+            }
+            name = params.get("name")
+            if not name:
+                continue
+            if "filename" in params:
+                files[name] = UploadedFile(
+                    filename=params["filename"],
+                    content_type=part_headers.get(
+                        "content-type", "application/octet-stream"
+                    ),
+                    body=part_body,
+                )
+            else:
+                try:
+                    fields[name] = part_body.decode("utf-8")
+                except UnicodeDecodeError:
+                    fields[name] = part_body.decode("utf-8", errors="replace")
+        return fields, files
+
+
+@dataclass
+class UploadedFile:
+    filename: str
+    content_type: str
+    body: bytes
+
+    @property
+    def size(self) -> int:
+        return len(self.body)
+
+    @property
+    def text(self) -> str:
+        return self.body.decode("utf-8", errors="replace")
 
 
 @dataclass

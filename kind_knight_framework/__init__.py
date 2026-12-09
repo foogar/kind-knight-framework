@@ -44,10 +44,12 @@ from .router import (
 )
 from .security import CspConfig, Security, SecurityConfig
 from .static import serve_static
+from .testing import TestClient, TestResponse
 from .web import (
     HTTPError,
     Request,
     Response,
+    UploadedFile,
     html_response,
     json_response,
     no_content,
@@ -69,6 +71,9 @@ __all__ = [
     "Security",
     "SecurityConfig",
     "Settings",
+    "TestClient",
+    "TestResponse",
+    "UploadedFile",
     "SlidingWindowLimiter",
     "WebSocket",
     "WebSocketDisconnect",
