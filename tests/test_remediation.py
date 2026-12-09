@@ -412,7 +412,7 @@ def test_sqlite_limiter_global_sweep(test_settings):
             "INSERT INTO rate_limit_events (tier, bucket_key, ts) VALUES (?, ?, ?)",
             ("general", "ip:stale", time.time() - 10000),
         )
-    limiter._last_sweep = 0  # force sweep on next check
+    limiter._last_sweep = time.monotonic() - 10_000  # force sweep on next check
     limiter.check("general", "ip:new", 5, 60)
     with dbmod.default_database().connection() as conn:
         stale = conn.execute(
