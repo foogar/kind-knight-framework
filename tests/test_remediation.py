@@ -292,6 +292,18 @@ def test_cf_connecting_ip_preferred_behind_trusted_proxy():
     assert untrusted.client_host == "127.0.0.1"
     assert untrusted.trusted_proxy is False
 
+    # Remote cloudflared host: exact-IP trust for a non-loopback peer.
+    remote_scope = {
+        **scope,
+        "client": ("10.12.0.5", 4444),
+        "headers": [(b"cf-connecting-ip", b"198.51.100.23")],
+    }
+    remote = WebRequest.from_scope(remote_scope, b"", trusted_proxies=("10.12.0.5",))
+    assert remote.client_host == "198.51.100.23"
+    assert remote.trusted_proxy is True
+    wrong_host = WebRequest.from_scope(remote_scope, b"", trusted_proxies=("10.12.0.6",))
+    assert wrong_host.client_host == "10.12.0.5"
+
 
 async def test_rate_limit_behind_trusted_proxy(test_settings, asgi_call):
     from dataclasses import replace

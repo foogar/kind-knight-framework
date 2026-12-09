@@ -296,6 +296,17 @@ which suits the lightweight apps this framework targets.
   peer is trusted, the client IP prefers Cloudflare's `CF-Connecting-IP`
   header and falls back to `X-Forwarded-For`; verify in request logs that
   real visitor IPs appear instead of `127.0.0.1`.
+
+  If `cloudflared` runs on a **different host** from the app, the trusted
+  peer is that host instead of loopback: bind the app to its private/LAN
+  interface, point the tunnel ingress at it
+  (`service: http://<origin-private-ip>:8000`), set
+  `TRUSTED_PROXIES=<cloudflared-host-ip>` (list every connector host if you
+  run replicas), and firewall the origin port so only the cloudflared host
+  can reach it. Prefer an exact host IP (static/reserved) over a broad CIDR:
+  anything in a trusted range could otherwise spoof forwarded headers and
+  bypass IP-based rate limiting. A private network/VPN between the two
+  hosts is ideal.
 - **Response cache:** `@cached` bypasses `Authorization` requests and
   requests with `Cache-Control: no-cache/no-store`, and never stores
   `private`/`no-store` responses — keep bearer-token endpoints out of the
