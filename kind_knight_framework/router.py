@@ -76,7 +76,14 @@ class Router:
         raise HTTPError(404, "Not found")
 
     async def websocket_dispatch(
-        self, scope: dict, receive: Callable, send: Callable, *, settings: Any = None
+        self,
+        scope: dict,
+        receive: Callable,
+        send: Callable,
+        *,
+        settings: Any = None,
+        database: Any = None,
+        session_store: Any = None,
     ) -> None:
         path = scope.get("path", "/")
         for pattern, handler in self.ws_routes:
@@ -86,6 +93,9 @@ class Router:
             ws = WebSocket(scope, receive, send, match.groupdict())
             if settings is not None:
                 ws.state["settings"] = settings
+            if database is not None:
+                ws.state["database"] = database
+            ws.state["session_store"] = session_store
             try:
                 from .auth import load_session
 
@@ -137,9 +147,17 @@ async def dispatch(request: Request) -> Response:
 
 
 async def websocket_dispatch(
-    scope: dict, receive: Callable, send: Callable, *, settings: Any = None
+    scope: dict,
+    receive: Callable,
+    send: Callable,
+    *,
+    settings: Any = None,
+    database: Any = None,
+    session_store: Any = None,
 ) -> None:
-    await default_router.websocket_dispatch(scope, receive, send, settings=settings)
+    await default_router.websocket_dispatch(
+        scope, receive, send, settings=settings, database=database, session_store=session_store
+    )
 
 
 class WebSocket:

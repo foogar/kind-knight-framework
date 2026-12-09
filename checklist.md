@@ -171,3 +171,14 @@
 ### 14f. Release
 - [x] Version bump to `0.4.0a1`; README pre-release/install docs updated.
 - [x] Full test suite passes; commit and tag.
+
+## 15. Per-app database/session isolation (approach A) — done
+- [x] `Database` class bound per-`App` (`app.database`, `request.state["database"]`);
+      module-level `database.*` helpers retained as legacy default binding.
+- [x] Auth epoch checks, OAuth resolution, health DB check, SQLite rate limiter,
+      and server-side sessions all resolve the request's own database/store.
+- [x] `sessions.install(app)` binds the store to `app.database` (global kept only
+      as legacy fallback for code calling session helpers outside a request).
+- [x] Regression tests: two apps with different database files stay isolated;
+      a session store installed on one app is not honoured by the other.
+- [x] Version bump to `0.4.0a2`.

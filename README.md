@@ -267,6 +267,12 @@ which suits the lightweight apps this framework targets.
 - **Server-side sessions** (`sessions.install(app)`) share state through the
   `sessions` table; expired rows are swept on install and via
   `SessionStore.cleanup_expired()`.
+- **Per-app databases:** each `App` owns a `Database` (`app.database`, also
+  at `request.state["database"]`) plus its own session store, so two apps in
+  one process with different `DATABASE_PATH`s stay isolated. The legacy
+  module-level `database.*` helpers bind to the most recently configured
+  database (single-app convenience); app code handling requests should use
+  `request.state["database"]`.
 - **Static and response caches** are per-process optimisations only; they
   duplicate across workers but never affect correctness. Static serving
   always validates `mtime`/`size` and sends ETags.
@@ -288,7 +294,7 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0a1
+pip install --pre kind-knight-framework==0.4.0a2
 ```
 
 ## Extending

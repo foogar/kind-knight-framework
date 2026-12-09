@@ -23,6 +23,7 @@ from .auth import (
 )
 from .config import Settings, settings
 from .database import (
+    Database,
     connection,
     get_user,
     init_db,
@@ -57,6 +58,7 @@ from .web import (
 __all__ = [
     "App",
     "CspConfig",
+    "Database",
     "HTTPError",
     "MissingOptionalDependency",
     "RateLimitBackend",

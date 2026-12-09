@@ -173,6 +173,78 @@ def test_session_cleanup_expired(test_settings):
     assert store.list(uid)[0]["id"] == "live-id"
 
 
+async def test_two_apps_isolated_databases(test_settings, asgi_call, tmp_path):
+    """Regression: per-app Database objects must not share a database file."""
+    from dataclasses import replace
+
+    settings_a = replace(test_settings, database_path=tmp_path / "a.db")
+    settings_b = replace(test_settings, database_path=tmp_path / "b.db")
+
+    router_a, router_b = Router(), Router()
+
+    def who(router):
+        @router.route("GET", r"/who")
+        async def handler(request):
+            user = request.state["database"].get_user(1)
+            return json_response({"email": user["email"] if user else None})
+
+        return handler
+
+    who(router_a)
+    who(router_b)
+    app_a = make_app(settings_a, router=router_a, validate_sessions=False)
+    app_b = make_app(settings_b, router=router_b, validate_sessions=False)
+    assert app_a.database is not app_b.database
+    assert app_a.database.db_path != app_b.database.db_path
+
+    app_a.database.create_user("only-a@example.com", "A")
+    status, body, _, _ = await asgi_call(app_a, path="/who")
+    assert status == 200 and b"only-a@example.com" in body
+    status, body, _, _ = await asgi_call(app_b, path="/who")
+    assert status == 200 and b"only-a@example.com" not in body
+    assert b"null" in body
+
+
+async def test_session_store_is_per_app(test_settings, asgi_call, tmp_path):
+    """sessions.install(app) bind to that app's database, not a global."""
+    from dataclasses import replace
+
+    from kind_knight_framework import auth, sessions
+    from kind_knight_framework.web import Response
+
+    settings_a = replace(test_settings, database_path=tmp_path / "sa.db")
+    settings_b = replace(test_settings, database_path=tmp_path / "sb.db")
+    app_a = make_app(settings_a, validate_sessions=False)
+    app_b = make_app(settings_b, validate_sessions=False)
+
+    store_a = sessions.install(app_a)
+    assert app_a.session_store is store_a
+    assert app_b.session_store is None
+    assert store_a.database.db_path == app_a.database.db_path
+
+    uid = app_a.database.create_user("sess-a@example.com", "SA")
+    response = Response()
+    req_a = make_request(state={"session_store": store_a, "settings": settings_a})
+    auth.start_session(response, uid, request=req_a)
+    cookie = response.cookies[0].split(";", 1)[0]
+    name, value = cookie.split("=", 1)
+
+    # Same cookie presented to app B (no store installed): not honoured there.
+    req_b = make_request(
+        cookies={name: value},
+        state={"session_store": None, "database": app_b.database, "settings": settings_b},
+    )
+    auth.load_session(req_b)
+    assert req_b.session == {}
+
+    req_a2 = make_request(
+        cookies={name: value},
+        state={"session_store": store_a, "database": app_a.database, "settings": settings_a},
+    )
+    auth.load_session(req_a2)
+    assert req_a2.session["uid"] == uid
+
+
 def test_pwa_example_assets_exist_and_exclude_auth():
     sw = (ROOT / "examples" / "pwa" / "sw.js").read_text(encoding="utf-8")
     manifest = (ROOT / "examples" / "pwa" / "manifest.webmanifest").read_text(

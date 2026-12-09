@@ -177,29 +177,35 @@ async def login(request: Request) -> Response:
     return response
 
 
+def _db_for(request: Request):
+    db = request.state.get("database") if request is not None else None
+    return db if db is not None else database.default_database()
+
+
 def _resolve_user(
     request: Request, provider: Any, identity: OAuthIdentity
 ) -> int:
+    db = _db_for(request)
     intent = request.cookies.get(INTENT_COOKIE, "login")
     if intent == "link":
         uid = session_user_id(request)
         if uid is None:
             raise HTTPError(401, "Sign in before linking an account")
-        existing = database.find_oauth_account(identity.provider, identity.subject)
+        existing = db.find_oauth_account(identity.provider, identity.subject)
         if existing and int(existing["user_id"]) != uid:
             raise HTTPError(
                 409, "That provider account is already linked to another user"
             )
         try:
-            database.link_account(uid, identity)
+            db.link_account(uid, identity)
         except database.OAuthAccountConflict as exc:
             raise HTTPError(409, str(exc)) from exc
         return uid
 
-    account = database.find_oauth_account(identity.provider, identity.subject)
+    account = db.find_oauth_account(identity.provider, identity.subject)
     if account:
-        database.touch_oauth_login(account["id"])
-        database.link_account(int(account["user_id"]), identity)
+        db.touch_oauth_login(account["id"])
+        db.link_account(int(account["user_id"]), identity)
         return int(account["user_id"])
 
     # Auto-link by email only under an explicit policy: either the provider
@@ -217,10 +223,10 @@ def _resolve_user(
         and getattr(provider.config, "allow_unverified_email_linking", False)
     )
     if verified_link or unverified_link:
-        user = database.user_by_verified_email(identity.email)  # type: ignore[arg-type]
+        user = db.user_by_verified_email(identity.email)  # type: ignore[arg-type]
         if user:
             try:
-                database.link_account(int(user["id"]), identity)
+                db.link_account(int(user["id"]), identity)
             except database.OAuthAccountConflict as exc:
                 raise HTTPError(409, str(exc)) from exc
             return int(user["id"])
@@ -234,14 +240,14 @@ def _resolve_user(
     # If this email already belongs to another account and the provider is not
     # trusted for auto-linking, start a separate account rather than silently
     # attaching to the existing one.
-    if canonical_email and database.user_by_verified_email(canonical_email):
+    if canonical_email and db.user_by_verified_email(canonical_email):
         canonical_email = None
-    uid = database.create_user(canonical_email, identity.name)
+    uid = db.create_user(canonical_email, identity.name)
     try:
-        database.link_account(uid, identity)
+        db.link_account(uid, identity)
     except database.OAuthAccountConflict as exc:
         # Another request created the identity between our lookup and insert.
-        existing = database.find_oauth_account(identity.provider, identity.subject)
+        existing = db.find_oauth_account(identity.provider, identity.subject)
         if existing:
             return int(existing["user_id"])
         raise HTTPError(409, str(exc)) from exc
@@ -287,13 +293,14 @@ async def callback(request: Request) -> Response:
     )
     next_url = _safe_next(next_payload.get("next") if next_payload else "")
 
-    epoch = database.session_epoch(user_id) or 0
+    epoch = _db_for(request).session_epoch(user_id) or 0
     response = redirect(next_url)
     start_session(
         response,
         user_id,
         epoch=epoch,
         config=request.state.get("settings"),
+        request=request,
     )
     _clear_oauth_cookies(response, request)
     return response
@@ -312,10 +319,14 @@ async def logout_all(request: Request) -> Response:
     if uid is None:
         raise HTTPError(401, "Not signed in")
     require_csrf(request)
-    database.bump_session_epoch(uid)
+    _db_for(request).bump_session_epoch(uid)
     from ..sessions import get_store
 
-    store = get_store()
+    store = (
+        request.state["session_store"]
+        if "session_store" in request.state
+        else get_store()
+    )
     if store is not None:
         store.revoke_all(uid)
     response = redirect("/")
@@ -328,11 +339,12 @@ async def unlink(request: Request) -> Response:
     if uid is None:
         raise HTTPError(401, "Not signed in")
     require_csrf(request)
+    db = _db_for(request)
     provider = request.params["provider"].lower()
-    accounts = database.list_oauth_accounts(uid)
+    accounts = db.list_oauth_accounts(uid)
     if len(accounts) <= 1:
         raise HTTPError(400, "Cannot unlink the last login method")
-    if not database.unlink_account(uid, provider):
+    if not db.unlink_account(uid, provider):
         raise HTTPError(404, "That provider is not linked")
     return redirect("/")
 
@@ -341,7 +353,8 @@ async def me(request: Request) -> Response:
     uid = session_user_id(request)
     if uid is None:
         raise HTTPError(401, "Not signed in")
-    user = database.get_user(uid)
+    db = _db_for(request)
+    user = db.get_user(uid)
     if user is None:
         raise HTTPError(401, "Not signed in")
     return json_response(
@@ -353,7 +366,7 @@ async def me(request: Request) -> Response:
                     "email": account["email"],
                     "email_verified": bool(account["email_verified"]),
                 }
-                for account in database.list_oauth_accounts(uid)
+                for account in db.list_oauth_accounts(uid)
             ],
         }
     )

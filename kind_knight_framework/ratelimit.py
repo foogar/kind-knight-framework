@@ -79,8 +79,16 @@ class SQLiteRateLimiter:
     high-traffic multi-host deployments.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, database=None) -> None:
+        self._database = database
         self._ensured = False
+
+    def _db(self):
+        if self._database is not None:
+            return self._database
+        from .database import default_database
+
+        return default_database()
 
     def _ensure(self, conn) -> None:
         if not self._ensured:
@@ -100,11 +108,11 @@ class SQLiteRateLimiter:
             self._ensured = True
 
     def check(self, tier: str, key: str, limit: int, window: int) -> Tuple[bool, int]:
-        from .database import connection, transaction
+        from .database import transaction
 
         now = time.time()
         cutoff = now - window
-        with connection() as conn:
+        with self._db().connection() as conn:
             self._ensure(conn)
             with transaction(conn):
                 conn.execute(
@@ -133,16 +141,14 @@ class SQLiteRateLimiter:
                 return True, 0
 
     def reset(self) -> None:
-        from .database import connection
-
-        with connection() as conn:
+        with self._db().connection() as conn:
             self._ensure(conn)
             conn.execute("DELETE FROM rate_limit_events")
 
 
-def make_limiter(backend: str = "memory") -> RateLimitBackend:
+def make_limiter(backend: str = "memory", database=None) -> RateLimitBackend:
     if backend == "sqlite":
-        return SQLiteRateLimiter()
+        return SQLiteRateLimiter(database=database)
     if backend == "memory":
         return SlidingWindowLimiter()
     raise ValueError(f"Unknown rate-limit backend: {backend!r} (use 'memory' or 'sqlite')")

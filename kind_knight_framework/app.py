@@ -68,6 +68,11 @@ class App:
     ) -> None:
         self.settings = settings or default_settings
         self.settings.validate()
+        # Per-app database handle: framework internals always use this
+        # instance (via request.state), so apps never share a database by
+        # accident.  The legacy module-level pointer is kept only for
+        # single-app code calling database.* helpers directly.
+        self.database = database.Database(self.settings)
         database.configure(self.settings)
         self.static_dir = static_dir or self.settings.static_dir
         self.static_prefix = static_prefix.rstrip("/")
@@ -95,13 +100,14 @@ class App:
         self.migrations = migrations
         self.router = router or default_router
         self.rate_limiter = rate_limiter or ratelimit.make_limiter(
-            getattr(self.settings, "rate_limit_backend", "memory")
+            getattr(self.settings, "rate_limit_backend", "memory"),
+            database=self.database,
         )
         self.response_cache = response_cache or default_cache
         self.session_store = None
 
         if initialize_db:
-            database.init_db(extra_migrations=migrations)
+            self.database.init_db(extra_migrations=migrations)
 
     async def _lifespan(self, receive: Callable, send: Callable) -> None:
         while True:
@@ -118,7 +124,12 @@ class App:
             return
         if scope.get("type") == "websocket":
             await self.router.websocket_dispatch(
-                scope, receive, send, settings=self.settings
+                scope,
+                receive,
+                send,
+                settings=self.settings,
+                database=self.database,
+                session_store=self.session_store,
             )
             return
         if scope.get("type") != "http":
@@ -135,6 +146,8 @@ class App:
                 request.header("x-request-id") or uuid.uuid4().hex
             )
             request.state["settings"] = self.settings
+            request.state["database"] = self.database
+            request.state["session_store"] = self.session_store
             request.state["rate_limiter"] = self.rate_limiter
             if self.security is not None:
                 self.security.prepare(request)

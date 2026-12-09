@@ -17,9 +17,12 @@ class Health:
         payload: dict[str, Any] = {"status": "ok"}
         if self.check_db:
             try:
-                from .database import connection
+                db = request.state.get("database")
+                if db is None:
+                    from .database import default_database
 
-                with connection() as conn:
+                    db = default_database()
+                with db.connection() as conn:
                     conn.execute("SELECT 1").fetchone()
                 payload["database"] = "ok"
             except Exception:

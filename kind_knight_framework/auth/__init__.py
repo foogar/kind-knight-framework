@@ -80,16 +80,32 @@ def _signature(payload: bytes, secret: str) -> bytes:
 # Session helpers
 
 
-def _session_store():
-    """Return the optional server-side store, if one was installed."""
+def _session_store(request: Request | None = None):
+    """Return the app's server-side store, if one was installed.
 
+    Per-app resolution wins: when ``App`` handled the request it records its
+    own store (possibly ``None``) in ``request.state``.  The module-global
+    store installed by ``sessions.install`` is only a legacy fallback for
+    code calling these helpers outside an app request.
+    """
+
+    if request is not None and "session_store" in request.state:
+        return request.state["session_store"]
     from ..sessions import get_store
 
     return get_store()
 
 
+def _database_for(request: Request | None = None):
+    if request is not None and "database" in request.state:
+        return request.state["database"]
+    from ..database import default_database
+
+    return default_database()
+
+
 def load_session(request: Request, *, validate_epoch: bool = True) -> None:
-    store = _session_store()
+    store = _session_store(request)
     if store is not None:
         payload = store.load(request)
         if payload:
@@ -106,9 +122,7 @@ def load_session(request: Request, *, validate_epoch: bool = True) -> None:
     if not isinstance(payload.get("uid"), int):
         return
     if validate_epoch:
-        from ..database import session_epoch
-
-        expected = session_epoch(payload["uid"])
+        expected = _database_for(request).session_epoch(payload["uid"])
         if expected is None or int(payload.get("epoch", 0)) != int(expected):
             return
     request.session = payload
@@ -121,9 +135,10 @@ def start_session(
     ttl: int | None = None,
     epoch: int = 0,
     config: Settings | None = None,
+    request: Request | None = None,
 ) -> None:
-    cfg = config or default_settings
-    store = _session_store()
+    cfg = config or (request.state.get("settings") if request else None) or default_settings
+    store = _session_store(request)
     if store is not None:
         store.create(response, user_id, ttl=ttl)
         return
@@ -153,7 +168,7 @@ def end_session(
     config: Settings | None = None,
 ) -> None:
     cfg = _config_for(request, config)
-    store = _session_store()
+    store = _session_store(request)
     if store is not None:
         if request is not None:
             store.destroy(request, response)

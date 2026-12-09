@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from .config import settings
-from .database import connection
+from .database import Database, default_database
 from .web import Request, Response
 
 
@@ -17,8 +17,14 @@ def _hash(token: str) -> str:
 
 
 class SessionStore:
-    def __init__(self, cookie_name: str | None = None, config=None) -> None:
-        self.config = config or settings
+    def __init__(
+        self,
+        cookie_name: str | None = None,
+        config=None,
+        database: Database | None = None,
+    ) -> None:
+        self.config = config or (database.settings if database else settings)
+        self.database = database or default_database()
         self.cookie_name = cookie_name or (
             "__Host-kk_sid" if self.config.session_cookie_secure else "kk_sid"
         )
@@ -36,7 +42,7 @@ class SessionStore:
         sid = _hash(token)
         csrf = secrets.token_urlsafe(32)
         now = int(time.time())
-        with connection() as conn:
+        with self.database.connection() as conn:
             conn.execute(
                 """
                 INSERT INTO sessions
@@ -60,7 +66,7 @@ class SessionStore:
             return None
         sid = _hash(token)
         now = int(time.time())
-        with connection() as conn:
+        with self.database.connection() as conn:
             row = conn.execute(
                 "SELECT * FROM sessions WHERE id = ? AND expires_at > ?",
                 (sid, now),
@@ -83,7 +89,7 @@ class SessionStore:
     def destroy(self, request: Request, response: Response) -> None:
         token = request.cookies.get(self.cookie_name, "")
         if token:
-            with connection() as conn:
+            with self.database.connection() as conn:
                 conn.execute("DELETE FROM sessions WHERE id = ?", (_hash(token),))
         response.delete_cookie(
             self.cookie_name, secure=self.config.session_cookie_secure
@@ -92,19 +98,19 @@ class SessionStore:
     def cleanup_expired(self) -> int:
         """Delete expired session rows. Returns how many were removed."""
 
-        with connection() as conn:
+        with self.database.connection() as conn:
             cursor = conn.execute(
                 "DELETE FROM sessions WHERE expires_at <= ?", (int(time.time()),)
             )
             return cursor.rowcount
 
     def revoke_all(self, user_id: int) -> int:
-        with connection() as conn:
+        with self.database.connection() as conn:
             cursor = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             return cursor.rowcount
 
     def list(self, user_id: int) -> list[dict[str, Any]]:
-        with connection() as conn:
+        with self.database.connection() as conn:
             rows = conn.execute(
                 """
                 SELECT id, created_at, expires_at, last_seen, user_agent
@@ -120,7 +126,12 @@ _store: SessionStore | None = None
 
 def install(app: Any, store: SessionStore | None = None) -> SessionStore:
     global _store
-    _store = store or SessionStore(config=getattr(app, "settings", None))
+    if store is None:
+        store = SessionStore(
+            config=getattr(app, "settings", None),
+            database=getattr(app, "database", None),
+        )
+    _store = store
     app.session_store = _store
     try:
         _store.cleanup_expired()
