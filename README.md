@@ -270,6 +270,26 @@ which suits the lightweight apps this framework targets.
   `X-Forwarded-For` client IPs are used. Forwarded proto/host headers are
   honoured *only* from trusted proxies; otherwise they are ignored, so
   clients cannot spoof scheme/host.
+- **Cloudflare Tunnel:** `cloudflared` runs on the same host and forwards
+  requests to the app from loopback, so without proxy trust every visitor
+  looks like `127.0.0.1`. Bind the app to loopback only and trust just the
+  local helper:
+
+  ```env
+  SESSION_COOKIE_SECURE=1
+  PUBLIC_BASE_URL=https://your-hostname.example
+  TRUSTED_PROXIES=127.0.0.1,::1
+  ```
+
+  ```bash
+  uvicorn myapp:app --host 127.0.0.1 --port 8000  # tunnel is the only ingress
+  ```
+
+  That trust is safe only because the origin port is loopback-only — never
+  use a trust-all value such as `0.0.0.0/0`. Prefer `TRUSTED_PROXIES` over
+  also enabling uvicorn `--proxy-headers` (pick one mechanism). The client
+  IP is resolved from the trusted peer's `X-Forwarded-For` header; verify in
+  request logs that real visitor IPs appear instead of `127.0.0.1`.
 - **Response cache:** `@cached` bypasses `Authorization` requests and
   requests with `Cache-Control: no-cache/no-store`, and never stores
   `private`/`no-store` responses — keep bearer-token endpoints out of the
