@@ -118,13 +118,13 @@ async def test_broken_error_handler_fallback_has_security_headers(
 
 
 async def test_unhandled_error_does_not_leak_details(test_settings, asgi_call):
-    from kind_knight_framework import route
+    router = Router()
 
-    @route("GET", r"/leak")
+    @router.route("GET", r"/leak")
     async def leak(request):
         raise RuntimeError("database password=hunter2 at /srv/app/db.py:42")
 
-    app = make_app(test_settings, validate_sessions=False)
+    app = make_app(test_settings, router=router, validate_sessions=False)
     status, body, headers, _ = await asgi_call(app, path="/leak")
     assert status == 500
     assert body == b'{"detail":"Internal server error"}'
@@ -529,6 +529,90 @@ def test_static_range_requests(tmp_path):
     resp = serve_static(bad_req, "data.txt", base_dir=tmp_path)
     assert resp.status == 416
     assert resp.headers["Content-Range"] == "bytes */10"
+
+
+async def test_lifespan_hooks_and_gzip(test_settings, asgi_call):
+    import gzip as _gzip
+
+    events: list[str] = []
+    router = Router()
+
+    @router.route("GET", r"/big")
+    async def big(request):
+        return json_response({"data": "x" * 5000})
+
+    def on_start(app):
+        events.append("start")
+
+    async def on_stop(app):
+        events.append("stop")
+
+    app = make_app(
+        test_settings,
+        router=router,
+        on_startup=[on_start],
+        on_shutdown=[on_stop],
+        gzip=True,
+        gzip_min_bytes=100,
+        validate_sessions=False,
+    )
+    from kind_knight_framework.testing import TestClient
+
+    async with TestClient(app) as client:
+        assert events == ["start"]
+        res = await client.get("/big", headers={"accept-encoding": "gzip"})
+        assert res.status == 200
+        assert res.headers["content-encoding"] == "gzip"
+        assert "accept-encoding" in res.headers["vary"].lower()
+        assert _gzip.decompress(res.body) == b'{"data":"' + b"x" * 5000 + b'"}'
+        # gzip refused via q=0
+        res = await client.get("/big", headers={"accept-encoding": "gzip;q=0"})
+        assert "content-encoding" not in res.headers
+    assert events == ["start", "stop"]
+
+
+async def test_gzip_disabled_by_default(test_settings, asgi_call):
+    router = Router()
+
+    @router.route("GET", r"/big")
+    async def big(request):
+        return json_response({"data": "y" * 5000})
+
+    app = make_app(test_settings, router=router, validate_sessions=False)
+    status, body, headers, _ = await asgi_call(
+        app, path="/big", headers={"accept-encoding": "gzip"}
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert len(body) > 1000
+
+
+def test_secret_rotation_grace(test_settings):
+    from dataclasses import replace
+
+    from kind_knight_framework import auth
+
+    old = replace(test_settings, session_secret="old-secret-value-0123456789abcd")
+    token = auth.sign_json({"uid": 7}, config=old)
+    rotated = replace(
+        test_settings,
+        session_secret="new-secret-value-0123456789abcd",
+        session_secrets_previous=("old-secret-value-0123456789abcd",),
+    )
+    assert auth.unsign_json(token, config=rotated) == {"uid": 7}
+    # Current-only config rejects the old token; tampering still fails.
+    current_only = replace(test_settings, session_secret="new-secret-value-0123456789abcd")
+    assert auth.unsign_json(token, config=current_only) is None
+    assert auth.unsign_json(token + "x", config=rotated) is None
+
+
+def test_global_router_shim_removed():
+    import kind_knight_framework as kkf
+    import kind_knight_framework.router as router_mod
+
+    for name in ("route", "websocket", "dispatch", "websocket_dispatch", "clear_routes"):
+        assert not hasattr(router_mod, name), name
+        assert not hasattr(kkf, name), name
 
 
 def test_deployment_snippets_exist():

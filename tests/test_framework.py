@@ -5,12 +5,7 @@ from __future__ import annotations
 import pytest
 
 from kind_knight_framework.app import make_app
-from kind_knight_framework.router import (
-    dispatch,
-    route,
-    websocket,
-    websocket_dispatch,
-)
+from kind_knight_framework.router import Router
 from kind_knight_framework.web import HTTPError, Request, Response, json_response
 
 
@@ -29,43 +24,51 @@ def make_request(method: str = "GET", path: str = "/", **kwargs) -> Request:
 
 
 async def test_route_dispatch():
-    @route("GET", r"/hello")
+    router = Router()
+
+    @router.route("GET", r"/hello")
     async def hello(request: Request) -> Response:
         return Response(body=b"Hello")
 
-    response = await dispatch(make_request(path="/hello"))
+    response = await router.dispatch(make_request(path="/hello"))
     assert response.status == 200
     assert response.body == b"Hello"
 
 
 async def test_route_path_params_and_405():
-    @route("GET", r"/items/(?P<item_id>\d+)")
+    router = Router()
+
+    @router.route("GET", r"/items/(?P<item_id>\d+)")
     async def item(request: Request) -> Response:
         return json_response({"id": request.params["item_id"]})
 
-    response = await dispatch(make_request(path="/items/42"))
+    response = await router.dispatch(make_request(path="/items/42"))
     assert response.status == 200
     assert response.body == b'{"id":"42"}'
 
     with pytest.raises(HTTPError) as exc:
-        await dispatch(make_request(method="POST", path="/items/42"))
+        await router.dispatch(make_request(method="POST", path="/items/42"))
     assert exc.value.status == 405
     assert exc.value.headers["Allow"] == "GET, HEAD"
 
 
 async def test_head_clears_body():
-    @route("GET", r"/thing")
+    router = Router()
+
+    @router.route("GET", r"/thing")
     async def thing(request: Request) -> Response:
         return Response(body=b"abcdef")
 
-    response = await dispatch(make_request(method="HEAD", path="/thing"))
+    response = await router.dispatch(make_request(method="HEAD", path="/thing"))
     assert response.status == 200
     assert response.body == b""
     assert response.headers["Content-Length"] == "6"
 
 
 async def test_websocket_dispatch():
-    @websocket(r"/ws/(?P<room>\w+)")
+    router = Router()
+
+    @router.websocket(r"/ws/(?P<room>\w+)")
     async def handler(ws):
         await ws.accept()
         await ws.send_json({"room": ws.params["room"]})
@@ -85,7 +88,7 @@ async def test_websocket_dispatch():
         "headers": [],
         "client": ("127.0.0.1", 1),
     }
-    await websocket_dispatch(scope, receive, send)
+    await router.websocket_dispatch(scope, receive, send)
     assert sent[0]["type"] == "websocket.accept"
     assert sent[1]["text"] == '{"room":"lobby"}'
 
@@ -126,11 +129,13 @@ async def test_app_static(test_settings, asgi_call, tmp_path):
 async def test_app_session_and_csrf(test_settings, asgi_call):
     from kind_knight_framework import auth, database
 
-    @route("GET", r"/me")
+    router = Router()
+
+    @router.route("GET", r"/me")
     async def me(request: Request) -> Response:
         return json_response({"uid": request.session.get("uid")})
 
-    @route("POST", r"/action")
+    @router.route("POST", r"/action")
     async def action(request: Request) -> Response:
         auth.require_csrf(request)
         return json_response({"ok": True})
@@ -142,7 +147,7 @@ async def test_app_session_and_csrf(test_settings, asgi_call):
     name, value = raw_cookie.split("=", 1)
     csrf = auth.unsign_json(value, config=test_settings)["csrf"]
 
-    app = make_app(test_settings, validate_sessions=True)
+    app = make_app(test_settings, router=router, validate_sessions=True)
     status, body, _, _ = await asgi_call(
         app, path="/me", headers={"cookie": f"{name}={value}"}
     )

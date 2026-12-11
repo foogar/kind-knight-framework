@@ -117,6 +117,9 @@ class Settings:
     session_cookie_name: str | None = None
     trusted_proxies: tuple[str, ...] = ()
     session_epoch_cache_ttl: int = 5
+    session_secrets_previous: tuple[str, ...] = ()
+    gzip_enabled: bool = False
+    gzip_min_bytes: int = 1024
 
     @property
     def cookie_name(self) -> str:
@@ -144,6 +147,14 @@ class Settings:
                     f"SESSION_SECRET must be at least {MIN_SECRET_LENGTH} "
                     f"characters (got {len(self.session_secret)})."
                 )
+
+        if not self.dev_auth_enabled:
+            for previous in self.session_secrets_previous:
+                if previous.strip().lower() in INSECURE_SECRETS or len(previous) < MIN_SECRET_LENGTH:
+                    raise RuntimeError(
+                        "SESSION_SECRET_PREVIOUS entries must meet the same "
+                        f"strength rules (>= {MIN_SECRET_LENGTH} chars, not placeholders)"
+                    )
 
         if self.session_cookie_name:
             name = self.session_cookie_name
@@ -192,6 +203,13 @@ class Settings:
                 if part.strip()
             ),
             session_epoch_cache_ttl=_int("SESSION_EPOCH_CACHE_SECONDS", 5, minimum=0),
+            session_secrets_previous=tuple(
+                part.strip()
+                for part in os.getenv("SESSION_SECRET_PREVIOUS", "").split(",")
+                if part.strip()
+            ),
+            gzip_enabled=_flag("GZIP_ENABLED", False),
+            gzip_min_bytes=_int("GZIP_MIN_BYTES", 1024),
         )
 
 

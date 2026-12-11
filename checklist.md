@@ -230,3 +230,14 @@
       shim removal stays scheduled for `0.5.0`).
 - [x] Soak complete: `0.4.0b1` ran in production (Checklist) without issues;
       promoted to stable `0.4.0`.
+
+## 20. 0.5.0 features — done (alpha)
+- [x] **Breaking:** removed legacy global router shim (`route`/`websocket`/
+      `dispatch`/`clear_routes`); apps use explicit per-app `Router`.
+- [x] Lifespan hooks: `on_startup`/`on_shutdown` (sync/async, shutdown reversed;
+      startup failure sends `lifespan.startup.failed`).
+- [x] gzip compression (`make_app(gzip=True)` / `GZIP_ENABLED`, min-size threshold,
+      honours `Accept-Encoding` q=0, skips HEAD/range/private-transform cases).
+- [x] Session-secret rotation grace (`SESSION_SECRET_PREVIOUS` verify-only;
+      new cookies always sign with the current secret).
+- [x] Version bump to `0.5.0a1`.

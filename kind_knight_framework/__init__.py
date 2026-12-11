@@ -32,16 +32,7 @@ from .database import (
 )
 from .ratelimit import RateLimitBackend, SQLiteRateLimiter, SlidingWindowLimiter
 from .ratelimit import check as rate_limit_check
-from .router import (
-    Router,
-    WebSocket,
-    WebSocketDisconnect,
-    clear_routes,
-    dispatch,
-    route,
-    websocket,
-    websocket_dispatch,
-)
+from .router import Router, WebSocket, WebSocketDisconnect
 from .security import CspConfig, Security, SecurityConfig
 from .static import serve_static
 from .testing import TestClient, TestResponse
@@ -79,9 +70,7 @@ __all__ = [
     "WebSocketDisconnect",
     "__version__",
     "check_origin",
-    "clear_routes",
     "connection",
-    "dispatch",
     "end_session",
     "get_user",
     "html_response",
@@ -93,7 +82,6 @@ __all__ = [
     "rate_limit_check",
     "redirect",
     "require_csrf",
-    "route",
     "serve_static",
     "session_user_id",
     "settings",
@@ -101,8 +89,6 @@ __all__ = [
     "text_response",
     "transaction",
     "user_by_email",
-    "websocket",
-    "websocket_dispatch",
 ]
 
 _OPTIONAL_MODULES = {

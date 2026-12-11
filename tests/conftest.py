@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from kind_knight_framework import config, database, ratelimit, router, sessions
+from kind_knight_framework import auth, config, database, ratelimit, sessions
 from kind_knight_framework.cache import default_cache
 
 
@@ -30,15 +30,15 @@ def test_settings(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _reset_state():
-    router.clear_routes()
     ratelimit.limiter.reset()
     default_cache.clear()
     sessions._store = None
+    auth._invalidate_epoch_cache()
     yield
-    router.clear_routes()
     ratelimit.limiter.reset()
     default_cache.clear()
     sessions._store = None
+    auth._invalidate_epoch_cache()
 
 
 @pytest.fixture

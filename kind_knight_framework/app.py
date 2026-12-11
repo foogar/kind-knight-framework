@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import inspect
 import logging
 import threading
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Mapping, Union
+from typing import Any, Awaitable, Callable, Mapping, Sequence, Union
 
 from . import auth, database, ratelimit
 from .cache import default_cache
@@ -15,7 +16,7 @@ from .config import Settings, settings as default_settings
 from .cors import Cors, CorsConfig
 from .health import Health
 from .logger import RequestLogger
-from .router import Router, default_router
+from .router import Router
 from .security import Security, SecurityConfig
 from .static import serve_static
 from .web import HTTPError, Request, Response, json_response
@@ -25,6 +26,25 @@ MAX_BODY_BYTES = 1024 * 1024
 
 ErrorHandler = Callable[[Request, HTTPError], Union[Response, Awaitable[Response]]]
 Migration = Callable[[Any], None]
+LifecycleHook = Callable[["App"], Union[None, Awaitable[None]]]
+
+_COMPRESSIBLE_PREFIXES = (
+    "application/json",
+    "application/javascript",
+    "application/x-javascript",
+    "application/xml",
+    "image/svg+xml",
+    "text/",
+)
+
+
+def _accepts_gzip(request: Request) -> bool:
+    for part in request.header("accept-encoding").split(","):
+        bits = [piece.strip() for piece in part.split(";")]
+        if bits and bits[0].lower() == "gzip":
+            params = {piece.split("=", 1)[0].strip().lower(): piece.split("=", 1)[-1].strip() for piece in bits[1:] if "=" in piece}
+            return params.get("q", "1") not in {"0", "0.0", "0.00", "0.000"}
+    return False
 
 
 async def _read_body(
@@ -63,6 +83,10 @@ class App:
         response_cache: Any = None,
         auth_prefix: str = "/auth/",
         oauth_home: str = "/",
+        on_startup: Sequence[LifecycleHook] = (),
+        on_shutdown: Sequence[LifecycleHook] = (),
+        gzip: bool | None = None,
+        gzip_min_bytes: int | None = None,
         static_dir: Any = None,
         static_prefix: str = "/static",
         initialize_db: bool = True,
@@ -101,7 +125,7 @@ class App:
         self.request_logger = request_logger
         self.error_handler = error_handler
         self.migrations = migrations
-        self.router = router or default_router
+        self.router = router or Router()
         self.rate_limiter = rate_limiter or ratelimit.make_limiter(
             getattr(self.settings, "rate_limit_backend", "memory"),
             database=self.database,
@@ -109,6 +133,16 @@ class App:
         self.response_cache = response_cache or default_cache
         self.auth_prefix = auth_prefix if auth_prefix.endswith("/") else auth_prefix + "/"
         self.oauth_home = oauth_home or "/"
+        self.on_startup = tuple(on_startup or ())
+        self.on_shutdown = tuple(on_shutdown or ())
+        self.gzip_enabled = (
+            getattr(self.settings, "gzip_enabled", False) if gzip is None else bool(gzip)
+        )
+        self.gzip_min_bytes = (
+            int(getattr(self.settings, "gzip_min_bytes", 1024))
+            if gzip_min_bytes is None
+            else int(gzip_min_bytes)
+        )
         self.session_store = None
         # Database initialisation is deferred to lifespan startup (or the
         # first request) instead of happening at import/construction time.
@@ -124,13 +158,37 @@ class App:
                 self.database.init_db(extra_migrations=self.migrations)
                 self._db_initialized = True
 
+    async def _run_hooks(self, hooks: Sequence[LifecycleHook]) -> None:
+        for hook in hooks:
+            result = hook(self)
+            if inspect.isawaitable(result):
+                await result
+
     async def _lifespan(self, receive: Callable, send: Callable) -> None:
         while True:
             event = await receive()
             if event.get("type") == "lifespan.startup":
-                self.ensure_initialized()
+                try:
+                    self.ensure_initialized()
+                    await self._run_hooks(self.on_startup)
+                except Exception as exc:
+                    LOGGER.exception("Startup failed")
+                    await send(
+                        {
+                            "type": "lifespan.startup.failed",
+                            "message": f"{type(exc).__name__}: {exc}",
+                        }
+                    )
+                    return
                 await send({"type": "lifespan.startup.complete"})
             elif event.get("type") == "lifespan.shutdown":
+                for hook in reversed(self.on_shutdown):
+                    try:
+                        result = hook(self)
+                        if inspect.isawaitable(result):
+                            await result
+                    except Exception:
+                        LOGGER.exception("Shutdown hook failed")
                 await send({"type": "lifespan.shutdown.complete"})
                 return
 
@@ -209,6 +267,7 @@ class App:
         if request is not None:
             if self.cors is not None:
                 self.cors.apply(request, response)
+            self._maybe_compress(request, response)
             if self.request_logger is not None:
                 self.request_logger.log(
                     request, response, (time.perf_counter() - started) * 1000
@@ -232,6 +291,30 @@ class App:
                 # internals) to the client; the traceback stays in the log.
                 LOGGER.exception("Error handler failed for %s", request.path)
         return error_response(exc)
+
+    def _maybe_compress(self, request: Request, response: Response) -> None:
+        if not self.gzip_enabled or request.method == "HEAD":
+            return
+        if response.status != 200 or len(response.body) < self.gzip_min_bytes:
+            return
+        if response.header("Content-Encoding") or response.header("Content-Range"):
+            return
+        if "no-transform" in response.header("Cache-Control").lower():
+            return
+        content_type = response.header("Content-Type").split(";", 1)[0].strip().lower()
+        if content_type and not content_type.startswith(_COMPRESSIBLE_PREFIXES):
+            return
+        if not _accepts_gzip(request):
+            return
+        response.body = gzip.compress(response.body)
+        response.set_header("Content-Encoding", "gzip")
+        vary = response.header("Vary")
+        parts = [p.strip() for p in vary.split(",") if p.strip()] if vary else []
+        if "accept-encoding" not in {p.lower() for p in parts}:
+            parts.append("Accept-Encoding")
+        response.set_header("Vary", ", ".join(parts))
+        for key in [k for k in response.headers if k.lower() == "content-length"]:
+            del response.headers[key]
 
     async def _send(
         self, send: Callable, response: Response, request: Request | None
@@ -273,6 +356,10 @@ def make_app(
     response_cache: Any = None,
     auth_prefix: str = "/auth/",
     oauth_home: str = "/",
+    on_startup: Sequence[LifecycleHook] = (),
+    on_shutdown: Sequence[LifecycleHook] = (),
+    gzip: bool | None = None,
+    gzip_min_bytes: int | None = None,
     static_dir: Any = None,
     static_prefix: str = "/static",
     initialize_db: bool = True,
@@ -292,6 +379,10 @@ def make_app(
         response_cache=response_cache,
         auth_prefix=auth_prefix,
         oauth_home=oauth_home,
+        on_startup=on_startup,
+        on_shutdown=on_shutdown,
+        gzip=gzip,
+        gzip_min_bytes=gzip_min_bytes,
         static_dir=static_dir,
         static_prefix=static_prefix,
         initialize_db=initialize_db,

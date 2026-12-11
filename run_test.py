@@ -7,11 +7,13 @@ from dataclasses import replace
 
 from kind_knight_framework.app import make_app
 from kind_knight_framework.config import settings
-from kind_knight_framework.router import route
+from kind_knight_framework.router import Router
 from kind_knight_framework.web import Request, json_response
 
+router = Router()
 
-@route("GET", r"/hello")
+
+@router.route("GET", r"/hello")
 async def hello(request: Request):
     return json_response({"msg": "hello"})
 
@@ -19,6 +21,7 @@ async def hello(request: Request):
 async def main() -> None:
     app = make_app(
         replace(settings, session_secret="dev-secret", dev_auth_enabled=True),
+        router=router,
         initialize_db=False,
         validate_sessions=False,
     )

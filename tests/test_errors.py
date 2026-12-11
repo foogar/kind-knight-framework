@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from kind_knight_framework import make_app, route
+from kind_knight_framework import Router, make_app
 from kind_knight_framework.web import Response
 
 
@@ -29,7 +29,9 @@ async def test_custom_error_handler_renders_and_keeps_security_headers(
 
 
 async def test_error_handler_receives_unhandled_errors(test_settings, asgi_call):
-    @route("GET", r"/boom")
+    router = Router()
+
+    @router.route("GET", r"/boom")
     async def boom(request):
         raise RuntimeError("boom")
 
@@ -41,6 +43,7 @@ async def test_error_handler_receives_unhandled_errors(test_settings, asgi_call)
 
     app = make_app(
         test_settings,
+        router=router,
         error_handler=handler,
         validate_sessions=False,
     )

@@ -1,9 +1,8 @@
 """HTTP and WebSocket routing.
 
-New code should create an explicit :class:`Router` and pass it to
-``make_app(router=...)`` so each application owns its routes.  The
-module-level helpers below are a backwards-compatible shim over a default
-router; they are deprecated in favour of per-app routers.
+Create an explicit :class:`Router` and pass it to ``make_app(router=...)``
+so each application owns its routes.  (The legacy module-level global
+registry was removed in 0.5.0.)
 """
 
 from __future__ import annotations
@@ -130,50 +129,6 @@ class Router:
                 await ws.close(1011, "Internal server error")
             return
         await send({"type": "websocket.close", "code": 1008})
-
-
-# --- Backwards-compatible default router (deprecated) -----------------------
-
-default_router = Router()
-
-ROUTES = default_router.routes
-WS_ROUTES = default_router.ws_routes
-
-
-def route(method: str, pattern: str) -> Callable[[Handler], Handler]:
-    """Register on the deprecated default router. Prefer ``Router.route``."""
-
-    return default_router.route(method, pattern)
-
-
-def websocket(pattern: str) -> Callable[[WebSocketHandler], WebSocketHandler]:
-    """Register on the deprecated default router. Prefer ``Router.websocket``."""
-
-    return default_router.websocket(pattern)
-
-
-def clear_routes() -> None:
-    """Reset the default router registries (used by legacy tests)."""
-
-    default_router.clear()
-
-
-async def dispatch(request: Request) -> Response:
-    return await default_router.dispatch(request)
-
-
-async def websocket_dispatch(
-    scope: dict,
-    receive: Callable,
-    send: Callable,
-    *,
-    settings: Any = None,
-    database: Any = None,
-    session_store: Any = None,
-) -> None:
-    await default_router.websocket_dispatch(
-        scope, receive, send, settings=settings, database=database, session_store=session_store
-    )
 
 
 class WebSocket:

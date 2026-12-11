@@ -27,10 +27,9 @@ async def hello(request: Request) -> Response:
 app = make_app(router=router)
 ```
 
-> The legacy module-level `@route`/`@websocket` decorators register on a
-> default router and still work with `make_app()` for one pre-release cycle.
-> Prefer an explicit `Router` so each app owns its routes — multiple apps in
-> one process then stay isolated instead of sharing a global registry.
+> Each app owns an explicit `Router`, so multiple apps in one process stay
+> isolated instead of sharing a global registry. (The legacy module-level
+> `@route`/`@websocket` globals were removed in 0.5.0.)
 
 ```bash
 # SESSION_SECRET is required in production; DEV_AUTH_ENABLED=1 is for local use.
@@ -38,11 +37,11 @@ export SESSION_SECRET="replace-with-a-long-random-value"
 uvicorn myapp:app
 ```
 
-`make_app()` wires together body reading, session loading, rate limiting, static files (`/static/...`), the health check (`/health`), error responses, and the router. CORS and request logging are enabled when configured. Pass a `Settings` object (or keyword arguments) to customise it.
+`make_app()` wires together body reading, session loading, rate limiting, static files (`/static/...`), the health check (`/health`), error responses, and the router. CORS, request logging, and gzip compression are enabled when configured (`make_app(gzip=True)` / `GZIP_ENABLED=1`). Register lifespan callbacks with `on_startup=[...]` / `on_shutdown=[...]` (sync or async, each receives the app; shutdown hooks run in reverse order). Pass a `Settings` object (or keyword arguments) to customise it.
 
 ## Features
 
-- **Router** – per-app `Router` with decorator-based HTTP routing, path parameters, 405 responses, and WebSocket support (legacy global decorators remain as a deprecated shim).
+- **Router** – per-app `Router` with decorator-based HTTP routing, path parameters, 405 responses, and WebSocket support.
 - **Static** – serve files from the app's `static` directory with ETag support, single-range (`Range`) responses, and in-memory caching.
 - **Auth** – signed-cookie sessions, CSRF validation (header, form field, or JSON field), and epoch-based revocation.
 - **Rate limit** – sliding-window per-user/IP limiter.
@@ -56,6 +55,8 @@ Settings come from environment variables (a `.env` in the app directory is also 
 | Variable | Purpose |
 |---|---|
 | `SESSION_SECRET` | HMAC key for session cookies. Required in production; at least 32 characters and not a known placeholder. |
+| `SESSION_SECRET_PREVIOUS` | Comma-separated old secrets accepted during rotation grace (new cookies always sign with `SESSION_SECRET`). |
+| `GZIP_ENABLED`, `GZIP_MIN_BYTES` | gzip response compression (off by default; minimum body size, default 1024). |
 | `SESSION_COOKIE_NAME` | Override the session cookie name (default `kk_session`, or `__Host-kk_session` when secure). |
 | `DATABASE_PATH` | SQLite file (default: `app.db` in the app directory). |
 | `PUBLIC_BASE_URL` | Absolute base URL used for OAuth redirects. |
@@ -313,7 +314,10 @@ which suits the lightweight apps this framework targets.
   shared cache bucket.
 - **Signed-cookie sessions** (default) are multi-worker safe as long as all
   workers share `SESSION_SECRET` and the same database (epoch revocation is
-  checked against SQLite).
+  checked against SQLite). To rotate the secret without logging everyone
+  out: set the new `SESSION_SECRET` and the old one in
+  `SESSION_SECRET_PREVIOUS`, deploy, wait for old cookies to age out
+  (at most `SESSION_MAX_AGE`), then drop the previous value.
 - **Server-side sessions** (`sessions.install(app)`) share state through the
   `sessions` table; expired rows are swept on install and via
   `SessionStore.cleanup_expired()`.
@@ -373,9 +377,11 @@ The single source of truth is `kind_knight_framework/_version.py`; `pyproject.to
 
 ```bash
 pip install kind-knight-framework==0.4.0   # or: pip install -e .  from a clone
+# Pre-releases need pip's --pre flag:
+pip install --pre kind-knight-framework==0.5.0a1
 ```
 
-Pre-releases need pip's `--pre` flag (e.g. `pip install --pre kind-knight-framework==0.5.0a1`).
+**0.5.0 breaking change:** the legacy global `@route`/`@websocket`/`dispatch` helpers were removed. Migrate by creating a `Router`, registering on it (`@router.route(...)`), and passing it to `make_app(router=router)` (OAuth `install(app)` already binds to `app.router`).
 
 ## Extending
 

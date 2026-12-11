@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .. import database
 from ..config import settings
-from ..router import Router, default_router
+from ..router import Router
 from ..web import HTTPError, Request, Response, json_response, redirect
 from . import (
     end_session,
@@ -391,13 +391,12 @@ async def me(request: Request) -> Response:
 
 
 def register_routes(prefix: str = "/auth", router: Router | None = None) -> None:
-    """Register the OAuth routes on ``router`` (default: legacy default router)."""
+    """Register the OAuth routes on ``router`` (required; use ``install(app)``)."""
 
-    target = router or default_router
+    if router is None:
+        raise ValueError("register_routes requires a Router; use install(app) instead")
+    target = router
     prefix = prefix.rstrip("/") or "/auth"
-    if target is default_router:
-        global _prefix
-        _prefix = prefix
     target.route("GET", rf"{prefix}/providers")(providers_handler)
     target.route("GET", rf"{prefix}/(?P<provider>[a-z]+)/login")(login)
     target.route("GET", rf"{prefix}/(?P<provider>[a-z]+)/callback")(callback)
@@ -408,7 +407,10 @@ def register_routes(prefix: str = "/auth", router: Router | None = None) -> None
 
 
 def install(app: Any, prefix: str = "/auth", home: str | None = None) -> None:
-    router = getattr(app, "router", None) or default_router
+    router = getattr(app, "router", None)
+    if router is None:
+        router = Router()
+        app.router = router
     register_routes(prefix, router=router)
     clean = prefix.rstrip("/") or "/auth"
     app.oauth_prefix = clean

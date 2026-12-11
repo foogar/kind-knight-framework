@@ -48,7 +48,16 @@ def unsign_json(
         signature = _b64decode(signature_part)
     except (ValueError, TypeError):
         return None
-    if not hmac.compare_digest(signature, _signature(raw, cfg.session_secret)):
+    # Rotation grace: accept signatures from previous secrets so rotating
+    # SESSION_SECRET does not instantly log everyone out.  New signatures
+    # always use the current secret (see sign_json).
+    secrets_to_try = (cfg.session_secret,) + tuple(
+        getattr(cfg, "session_secrets_previous", ()) or ()
+    )
+    if not any(
+        hmac.compare_digest(signature, _signature(raw, secret))
+        for secret in secrets_to_try
+    ):
         return None
     try:
         import json
