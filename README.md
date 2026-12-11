@@ -369,11 +369,13 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 - `0.3.1` — patch
 - `0.4.0` — next minor feature set
 
-The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Testers can install pre-releases with:
+The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Current stable:
 
 ```bash
-pip install --pre kind-knight-framework==0.4.0b1
+pip install kind-knight-framework==0.4.0   # or: pip install -e .  from a clone
 ```
+
+Pre-releases need pip's `--pre` flag (e.g. `pip install --pre kind-knight-framework==0.5.0a1`).
 
 ## Extending
 

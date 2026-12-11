@@ -228,3 +228,5 @@
 - [x] README: testing section, multipart notes, example/deployment pointers.
 - [x] Version bump to `0.4.0b1` (beta for downstream soak before stable `0.4.0`;
       shim removal stays scheduled for `0.5.0`).
+- [x] Soak complete: `0.4.0b1` ran in production (Checklist) without issues;
+      promoted to stable `0.4.0`.
