@@ -378,7 +378,7 @@ The single source of truth is `kind_knight_framework/_version.py`; `pyproject.to
 ```bash
 pip install kind-knight-framework==0.4.0   # or: pip install -e .  from a clone
 # Pre-releases need pip's --pre flag:
-pip install --pre kind-knight-framework==0.5.0a1
+pip install kind-knight-framework==0.5.0
 ```
 
 **0.5.0 breaking change:** the legacy global `@route`/`@websocket`/`dispatch` helpers were removed. Migrate by creating a `Router`, registering on it (`@router.route(...)`), and passing it to `make_app(router=router)` (OAuth `install(app)` already binds to `app.router`).

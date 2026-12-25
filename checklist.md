@@ -240,4 +240,4 @@
       honours `Accept-Encoding` q=0, skips HEAD/range/private-transform cases).
 - [x] Session-secret rotation grace (`SESSION_SECRET_PREVIOUS` verify-only;
       new cookies always sign with the current secret).
-- [x] Version bump to `0.5.0a1`.
+- [x] Version bump to `0.5.0`.
