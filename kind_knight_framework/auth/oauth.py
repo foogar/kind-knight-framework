@@ -193,7 +193,12 @@ async def login(request: Request) -> Response:
 
 def _db_for(request: Request):
     db = request.state.get("database") if request is not None else None
-    return db if db is not None else database.default_database()
+    if db is not None:
+        return db
+    # Outside an app request: bind a Database to the request's settings
+    # instead of a process-wide singleton.
+    config = request.state.get("settings", settings) if request is not None else settings
+    return database.Database(config)
 
 
 def _resolve_user(
@@ -224,7 +229,7 @@ def _resolve_user(
 
     # Auto-link by email only under an explicit policy: either the provider
     # asserted a verified email and the app trusts it, or the app explicitly
-    # opted into linking by unverified emails (e.g. legacy Facebook trust).
+    # opted into linking by unverified emails (e.g. Facebook, by explicit policy).
     # ``email_verified`` itself is never synthesized from app policy.
     verified_link = bool(
         identity.email

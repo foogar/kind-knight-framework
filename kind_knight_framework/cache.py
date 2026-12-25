@@ -61,6 +61,10 @@ class ResponseCache:
             self._entries.clear()
 
 
+# Deprecated process-wide fallback (since 0.6.0a1): ``App`` instances now own
+# a per-app ``ResponseCache`` and ``@cached`` prefers
+# ``request.state["response_cache"]``.  Kept for code calling decorated
+# handlers outside an app request; removal planned for 0.6.0b1.
 default_cache = ResponseCache()
 
 
@@ -84,11 +88,17 @@ def cached(
     cache: ResponseCache | None = None,
     key_func: Callable[[Request], str] | None = None,
 ) -> Callable[[Handler], Handler]:
-    store = cache or default_cache
-
     def decorator(handler: Handler) -> Handler:
         @wraps(handler)
         async def wrapper(request: Request) -> Response:
+            # Per-app cache wins (set by App); the explicit ``cache=`` argument
+            # overrides it, and the deprecated module-level ``default_cache``
+            # is only a fallback for handlers called outside an app request.
+            store = (
+                cache
+                or request.state.get("response_cache")
+                or default_cache
+            )
             if request.method not in {"GET", "HEAD"}:
                 return await handler(request)
             # Never serve/store shared cache entries for credentialed or
@@ -129,6 +139,8 @@ def cached(
 
 
 def install(app: Any, ttl: float = 60.0) -> ResponseCache:
-    app.response_cache = default_cache
+    """Give ``app`` its own response cache (never a shared singleton)."""
+    store = ResponseCache()
+    app.response_cache = store
     app.response_cache_ttl = ttl
-    return default_cache
+    return store

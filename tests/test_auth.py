@@ -33,7 +33,8 @@ def cookie_pair(response: Response) -> tuple[str, str]:
 
 
 def test_session_round_trip(test_settings):
-    uid = database.create_user("user@example.com", "User")
+    db = database.Database(test_settings)
+    uid = db.create_user("user@example.com", "User")
     response = Response()
     auth.start_session(response, uid, config=test_settings)
     name, value = cookie_pair(response)
@@ -44,7 +45,8 @@ def test_session_round_trip(test_settings):
 
 
 def test_expired_session_is_ignored(test_settings):
-    uid = database.create_user("user@example.com", "User")
+    db = database.Database(test_settings)
+    uid = db.create_user("user@example.com", "User")
     now = int(time.time())
     token = auth.sign_json(
         {"uid": uid, "csrf": "x", "iat": now - 10, "exp": now - 1, "epoch": 0},
@@ -59,11 +61,12 @@ def test_expired_session_is_ignored(test_settings):
 
 
 def test_epoch_bump_invalidates_session(test_settings):
-    uid = database.create_user("user@example.com", "User")
+    db = database.Database(test_settings)
+    uid = db.create_user("user@example.com", "User")
     response = Response()
     auth.start_session(response, uid, config=test_settings)
     name, value = cookie_pair(response)
-    database.bump_session_epoch(uid)
+    db.bump_session_epoch(uid)
     request = make_request(cookies={name: value}, state={"settings": test_settings})
     auth.load_session(request)
     assert request.session == {}
@@ -160,7 +163,8 @@ def test_end_session(test_settings):
 
 
 def test_auth_delegates_to_installed_session_store(test_settings):
-    uid = database.create_user("store@example.com", "Store")
+    db = database.Database(test_settings)
+    uid = db.create_user("store@example.com", "Store")
 
     class FakeApp:
         settings = test_settings
@@ -179,14 +183,15 @@ def test_auth_delegates_to_installed_session_store(test_settings):
 
 
 def test_pending_invites_match_verified_emails(test_settings):
+    db = database.Database(test_settings)
     from kind_knight_framework.auth.providers import OAuthIdentity
 
-    uid = database.create_user("primary@example.com", "User")
-    database.link_account(
+    uid = db.create_user("primary@example.com", "User")
+    db.link_account(
         uid,
         OAuthIdentity("google", "subject-1", "alias@example.com", True, "User"),
     )
-    with database.connection() as conn:
+    with db.connection() as conn:
         cursor = conn.execute(
             "INSERT INTO lists (user_id, title) VALUES (?, ?)", (uid, "Shared list")
         )
@@ -195,14 +200,15 @@ def test_pending_invites_match_verified_emails(test_settings):
             "INSERT INTO list_invites (list_id, email) VALUES (?, ?)",
             (list_id, "alias@example.com"),
         )
-    invites = database.pending_invites(uid)
+    invites = db.pending_invites(uid)
     assert len(invites) == 1
     assert invites[0]["title"] == "Shared list"
 
 
 def test_server_side_session_store(test_settings):
-    uid = database.create_user("user@example.com", "User")
-    store = sessions.SessionStore()
+    db = database.Database(test_settings)
+    uid = db.create_user("user@example.com", "User")
+    store = sessions.SessionStore(database=db)
     response = Response()
     payload = store.create(response, uid, ttl=3600, user_agent="pytest")
     name, value = cookie_pair(response)

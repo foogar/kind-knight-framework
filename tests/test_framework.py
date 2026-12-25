@@ -140,7 +140,7 @@ async def test_app_session_and_csrf(test_settings, asgi_call):
         auth.require_csrf(request)
         return json_response({"ok": True})
 
-    uid = database.create_user("session@example.com", "Session")
+    uid = database.Database(test_settings).create_user("session@example.com", "Session")
     session_response = Response()
     auth.start_session(session_response, uid, config=test_settings)
     raw_cookie = session_response.cookies[0].split(";", 1)[0]

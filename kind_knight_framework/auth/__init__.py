@@ -109,9 +109,11 @@ def _session_store(request: Request | None = None):
 def _database_for(request: Request | None = None):
     if request is not None and "database" in request.state:
         return request.state["database"]
-    from ..database import default_database
+    # Outside an app request (direct helper calls): bind a Database to the
+    # request's settings rather than a process-wide singleton.
+    from ..database import Database
 
-    return default_database()
+    return Database(_config_for(request))
 
 
 # Short-TTL epoch cache: avoids a DB hit on every authenticated request.

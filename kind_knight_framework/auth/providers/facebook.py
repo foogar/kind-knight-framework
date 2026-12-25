@@ -46,8 +46,7 @@ class FacebookProvider(OAuthProvider):
             email=email,
             # Facebook does not expose a verification flag, so its email is
             # never *provider-verified*.  Apps may still opt into linking by
-            # that unverified email via allow_unverified_email_linking (the
-            # legacy OAUTH_FACEBOOK_TRUST_EMAIL switch maps onto it); that is
+            # that unverified email via allow_unverified_email_linking; that is
             # an explicit app policy decision, not a provider assertion, and
             # is never persisted as email_verified=1.
             email_verified=False,

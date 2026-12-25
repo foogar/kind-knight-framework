@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from .config import settings
-from .database import Database, default_database
+from .database import Database
 from .web import Request, Response
 
 
@@ -23,8 +23,8 @@ class SessionStore:
         config=None,
         database: Database | None = None,
     ) -> None:
-        self.config = config or (database.settings if database else settings)
-        self.database = database or default_database()
+        self.database = database or Database(config)
+        self.config = config or self.database.settings
         self.cookie_name = cookie_name or (
             "__Host-kk_sid" if self.config.session_cookie_secure else "kk_sid"
         )

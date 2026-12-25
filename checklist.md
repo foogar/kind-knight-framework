@@ -248,24 +248,31 @@ Alpha pattern mirrors 0.4/0.5: deprecate in a1, remove in b1, soak, then stable.
 Explicitly out of scope: settings-singleton removal, framework-generated
 service workers (decision 1B stands), request-body streaming, WebSocket changes.
 
-### 21a. Breaking cleanup (`0.6.0a1`, removal by `0.6.0b1`)
-- [ ] Deprecate (warnings in a1, remove in b1): legacy module-level database
+### 21a. Breaking cleanup (`0.6.0a1`, removal by `0.6.0b1`) — done
+- [x] Deprecate (warnings in a1, remove in b1): legacy module-level database
       layer (`database.default_database()`, `database.configure()`, module
-      helpers `connect`/`connection`/`init_db`/`get_user`/`user_by_email`/…)
-      and their top-level exports in `kind_knight_framework/__init__.py`.
-      Migration path: `app.database` / `request.state["database"]`.
-- [ ] Switch internal `default_database()` fallbacks (`health`, `sessions`,
+      helpers `connect`/`connection`/`init_db`/`get_user`/`user_by_email`/…).
+      Top-level exports stay until b1 but warn on call. Migration path:
+      explicit `Database(settings)`, `app.database`, `request.state["database"]`.
+      (`make_app()` no longer calls `database.configure()`.)
+- [x] Switch internal `default_database()` fallbacks (`health`, `sessions`,
       `auth`, `auth.oauth`, `ratelimit`) to the per-app database; request-less
-      code paths re-check their contracts before the fallback is dropped.
-- [ ] Remove deprecated `OAUTH_FACEBOOK_TRUST_EMAIL` alias (use
+      paths bind a `Database` to the request's settings. Health with
+      `check_db` and no bound database now reports degraded (503) instead of
+      checking a global database. (Also fixed `Database.pending_invites`
+      calling the module-level `verified_emails` instead of `self`.)
+- [x] Remove deprecated `OAUTH_FACEBOOK_TRUST_EMAIL` alias (use
       `OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING`).
-- [ ] De-singleton shared state: per-app `ResponseCache` by default instead of
-      module-level `cache.default_cache` (`cache.install()` included); drop the
-      module-level `ratelimit.limiter` fallback in favour of
-      `request.state["rate_limiter"]`.
-- [ ] Drop Python 3.10 (EOL Oct 2026): `requires-python >=3.11`, CI matrix
+- [x] De-singleton shared state: per-app `ResponseCache` by default
+      (`request.state["response_cache"]`, `@cached` prefers it,
+      `cache.install()` makes a fresh cache); `cache.default_cache` is now a
+      deprecated fallback. `ratelimit.check()` without
+      `request.state["rate_limiter"]` warns and uses the deprecated
+      module-level `ratelimit.limiter` (removal in b1).
+- [x] Drop Python 3.10 (EOL Oct 2026): `requires-python >=3.11`, CI matrix
       3.11–3.14, README/CI docs updated.
-- [ ] Version bump to `0.6.0a1`; README documents the upcoming breaking changes.
+- [x] Version bump to `0.6.0a1`; README documents the breaking changes.
+      Test suite migrated off the legacy helpers (97 tests pass).
 
 ### 21b. Streaming responses + cache invalidation (`0.6.0a2`)
 - [ ] `StreamingResponse`: sync/async iterable of `bytes` chunks; generators

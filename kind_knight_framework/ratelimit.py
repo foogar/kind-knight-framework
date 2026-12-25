@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+import warnings
 from collections import deque
 from typing import Optional, Protocol, Tuple
 
@@ -88,9 +89,9 @@ class SQLiteRateLimiter:
     def _db(self):
         if self._database is not None:
             return self._database
-        from .database import default_database
+        from .database import Database
 
-        return default_database()
+        return Database(settings)
 
     def _ensure(self, conn) -> None:
         if not self._ensured:
@@ -166,6 +167,10 @@ def make_limiter(backend: str = "memory", database=None) -> RateLimitBackend:
     raise ValueError(f"Unknown rate-limit backend: {backend!r} (use 'memory' or 'sqlite')")
 
 
+# Deprecated process-wide fallback (since 0.6.0a1): App instances own a
+# per-app limiter recorded in request.state.  Kept so direct
+# ``ratelimit.check(request)`` calls outside an app keep working for one
+# pre-release cycle; removal planned for 0.6.0b1.
 limiter = SlidingWindowLimiter()
 
 
@@ -189,7 +194,16 @@ def check(request: Request) -> Optional[Response]:
         tier = "general"
         limit = config.rate_limit_requests
         window = config.rate_limit_window
-    backend: RateLimitBackend = request.state.get("rate_limiter", limiter)
+    backend = request.state.get("rate_limiter")
+    if backend is None:
+        warnings.warn(
+            "ratelimit.check() without request.state['rate_limiter'] uses a "
+            "deprecated process-wide limiter (removal planned for 0.6.0b1); "
+            "build the app with make_app(rate_limiter=...) instead",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        backend = limiter
     allowed, retry_after = backend.check(tier, _identity(request), limit, window)
     request.state["ratelimit_limit"] = limit
     if allowed:

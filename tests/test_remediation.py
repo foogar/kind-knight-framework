@@ -81,8 +81,9 @@ async def test_oauth_install_binds_to_app_router(test_settings, asgi_call):
 
 
 def test_sqlite_limiter_is_shared_across_instances(test_settings):
-    first = SQLiteRateLimiter()
-    second = SQLiteRateLimiter()
+    db = database.Database(test_settings)
+    first = SQLiteRateLimiter(database=db)
+    second = SQLiteRateLimiter(database=db)
     assert first.check("general", "ip:1.2.3.4", 1, 60) == (True, 0)
     allowed, retry_after = second.check("general", "ip:1.2.3.4", 1, 60)
     assert allowed is False
@@ -94,7 +95,7 @@ def test_sqlite_limiter_is_shared_across_instances(test_settings):
 async def test_sqlite_limiter_via_app_config(test_settings, asgi_call):
     app = make_app(
         test_settings,
-        rate_limiter=SQLiteRateLimiter(),
+        rate_limiter=SQLiteRateLimiter(database=database.Database(test_settings)),
         validate_sessions=False,
     )
     status, _, _, _ = await asgi_call(app, path="/missing")
@@ -156,9 +157,10 @@ async def test_wrong_return_error_handler_falls_back(test_settings, asgi_call):
 
 
 def test_session_cleanup_expired(test_settings):
-    uid = database.create_user("cleanup@example.com", "Cleanup")
-    store = sessions.SessionStore()
-    with database.connection() as conn:
+    db = database.Database(test_settings)
+    uid = db.create_user("cleanup@example.com", "Cleanup")
+    store = sessions.SessionStore(database=db)
+    with db.connection() as conn:
         conn.execute(
             "INSERT INTO sessions (id, user_id, csrf, expires_at, last_seen) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -405,16 +407,17 @@ def test_env_precedence_package_then_app(tmp_path, monkeypatch):
 def test_sqlite_limiter_global_sweep(test_settings):
     from kind_knight_framework import database as dbmod
 
-    limiter = SQLiteRateLimiter()
+    db = dbmod.Database(test_settings)
+    limiter = SQLiteRateLimiter(database=db)
     limiter.check("general", "ip:old", 5, 60)
-    with dbmod.default_database().connection() as conn:
+    with db.connection() as conn:
         conn.execute(
             "INSERT INTO rate_limit_events (tier, bucket_key, ts) VALUES (?, ?, ?)",
             ("general", "ip:stale", time.time() - 10000),
         )
     limiter._last_sweep = time.monotonic() - 10_000  # force sweep on next check
     limiter.check("general", "ip:new", 5, 60)
-    with dbmod.default_database().connection() as conn:
+    with db.connection() as conn:
         stale = conn.execute(
             "SELECT COUNT(*) AS n FROM rate_limit_events WHERE bucket_key = 'ip:stale'"
         ).fetchone()["n"]
@@ -482,8 +485,9 @@ def test_epoch_cache_hits_db_once(test_settings, monkeypatch):
     from kind_knight_framework import auth, database
 
     settings = replace(test_settings, session_epoch_cache_ttl=60)
-    uid = database.create_user("cache@example.com", "Cache")
-    response = make_request(state={"settings": settings, "database": database.default_database()})
+    db = database.Database(settings)
+    uid = db.create_user("cache@example.com", "Cache")
+    response = make_request(state={"settings": settings, "database": db})
     from kind_knight_framework.web import Response as _Resp
 
     start_resp = _Resp()
@@ -492,18 +496,18 @@ def test_epoch_cache_hits_db_once(test_settings, monkeypatch):
     name, value = cookie.split("=", 1)
 
     calls = {"n": 0}
-    original = database.default_database().session_epoch
+    original = db.session_epoch
 
     def counting(user_id):
         calls["n"] += 1
         return original(user_id)
 
-    monkeypatch.setattr(database.default_database(), "session_epoch", counting)
+    monkeypatch.setattr(db, "session_epoch", counting)
     auth._invalidate_epoch_cache()
     for _ in range(3):
         req = make_request(
             cookies={name: value},
-            state={"settings": settings, "database": database.default_database()},
+            state={"settings": settings, "database": db},
         )
         auth.load_session(req)
         assert req.session["uid"] == uid
@@ -622,6 +626,45 @@ def test_deployment_snippets_exist():
     compose = (base / "docker-compose.yml").read_text(encoding="utf-8")
     assert "127.0.0.1:8000:8000" in compose
     assert "TRUSTED_PROXIES" in compose
+
+
+def test_legacy_database_helpers_warn(test_settings):
+    import pytest
+
+    with pytest.warns(DeprecationWarning, match="deprecated"):
+        database.configure(test_settings)
+    with pytest.warns(DeprecationWarning, match="deprecated"):
+        db = database.default_database()
+    db.init_db()  # instance methods do not warn
+    with pytest.warns(DeprecationWarning, match="deprecated"):
+        assert database.get_user(9999) is None
+
+
+def test_response_cache_is_per_app(test_settings):
+    from kind_knight_framework.cache import default_cache, install
+
+    app_a = make_app(test_settings, validate_sessions=False)
+    app_b = make_app(test_settings, validate_sessions=False)
+    assert app_a.response_cache is not app_b.response_cache
+    assert app_a.response_cache is not default_cache
+    # install() gives the app a fresh cache, not the shared singleton.
+    store = install(app_a)
+    assert app_a.response_cache is store
+    assert store is not default_cache
+    assert install(app_a) is not store
+
+
+def test_ratelimit_check_without_app_limiter_warns(test_settings):
+    import pytest
+    from dataclasses import replace
+
+    from kind_knight_framework import ratelimit
+
+    settings = replace(test_settings, rate_limit_enabled=True)
+    ratelimit.limiter.reset()
+    request = make_request(state={"settings": settings})
+    with pytest.warns(DeprecationWarning, match="rate_limiter"):
+        assert ratelimit.check(request) is None
 
 
 def test_pwa_example_assets_exist_and_exclude_auth():

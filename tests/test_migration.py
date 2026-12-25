@@ -64,19 +64,19 @@ def test_old_users_table_is_migrated(test_settings, tmp_path):
     )
     conn.close()
 
-    database.configure(old_settings)
-    version = database.init_db()
+    db = database.Database(old_settings)
+    version = db.init_db()
     assert version == database.SCHEMA_VERSION
 
-    user = database.user_by_email("old@example.com")
+    user = db.user_by_email("old@example.com")
     assert user is not None
     assert user["session_epoch"] == 0
 
-    account = database.find_oauth_account("google", "google-subject-1")
+    account = db.find_oauth_account("google", "google-subject-1")
     assert account is not None
     assert account["user_id"] == user["id"]
 
-    with database.connection() as conn:
+    with db.connection() as conn:
         lists = conn.execute("SELECT * FROM lists").fetchall()
         shares = conn.execute("SELECT * FROM list_shares").fetchall()
         invites = conn.execute("SELECT * FROM list_invites").fetchall()
@@ -94,7 +94,7 @@ def test_old_users_table_is_migrated(test_settings, tmp_path):
 
 def test_extra_migrations_run_above_base(test_settings, tmp_path):
     settings = replace(test_settings, database_path=tmp_path / "extra.db")
-    database.configure(settings)
+    db = database.Database(settings)
     applied: list[int] = []
 
     def first(conn):
@@ -105,10 +105,10 @@ def test_extra_migrations_run_above_base(test_settings, tmp_path):
         conn.execute("CREATE TABLE app_second (id INTEGER)")
         applied.append(7)
 
-    assert database.init_db(extra_migrations={6: first, 7: second}) == 7
+    assert db.init_db(extra_migrations={6: first, 7: second}) == 7
     assert applied == [6, 7]
 
-    with database.connection() as conn:
+    with db.connection() as conn:
         tables = {
             row[0]
             for row in conn.execute(
@@ -118,22 +118,21 @@ def test_extra_migrations_run_above_base(test_settings, tmp_path):
     assert {"app_first", "app_second"} <= tables
 
     # The stored version skips migrations that have already run.
-    assert database.init_db(extra_migrations={6: first, 7: second}) == 7
+    assert db.init_db(extra_migrations={6: first, 7: second}) == 7
     assert applied == [6, 7]
 
 
 def test_extra_migration_failure_rolls_back(test_settings, tmp_path):
     settings = replace(test_settings, database_path=tmp_path / "failure.db")
-    database.configure(settings)
-
+    db = database.Database(settings)
     def broken(conn):
         conn.execute("CREATE TABLE should_not_survive (id INTEGER)")
         raise RuntimeError("migration failed")
 
     with pytest.raises(RuntimeError, match="migration failed"):
-        database.init_db(extra_migrations={6: broken})
+        db.init_db(extra_migrations={6: broken})
 
-    with database.connection() as conn:
+    with db.connection() as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         tables = {
             row[0]
@@ -147,20 +146,19 @@ def test_extra_migration_failure_rolls_back(test_settings, tmp_path):
 
 def test_init_db_never_lowers_the_version(test_settings, tmp_path):
     settings = replace(test_settings, database_path=tmp_path / "keep.db")
-    database.configure(settings)
-
+    db = database.Database(settings)
     def extra(conn):
         conn.execute("CREATE TABLE app_keep (id INTEGER)")
 
-    assert database.init_db(extra_migrations={6: extra}) == 6
-    assert database.init_db() == 6
+    assert db.init_db(extra_migrations={6: extra}) == 6
+    assert db.init_db() == 6
 
 
 def test_extra_migration_versions_must_be_above_base(test_settings, tmp_path):
     settings = replace(test_settings, database_path=tmp_path / "bad.db")
-    database.configure(settings)
+    db = database.Database(settings)
     with pytest.raises(ValueError):
-        database.init_db(extra_migrations={database.SCHEMA_VERSION: lambda conn: None})
+        db.init_db(extra_migrations={database.SCHEMA_VERSION: lambda conn: None})
 
 
 def test_make_app_runs_app_migrations(test_settings):
@@ -173,7 +171,7 @@ def test_make_app_runs_app_migrations(test_settings):
         validate_sessions=False,
     )
     app.ensure_initialized()
-    with database.connection() as conn:
+    with app.database.connection() as conn:
         tables = {
             row[0]
             for row in conn.execute(
@@ -203,9 +201,9 @@ def test_make_app_migrates_on_startup(test_settings, tmp_path):
 
     app = make_app(old_settings, validate_sessions=False)
     app.ensure_initialized()  # lifespan startup / first request trigger
-    user = database.user_by_email("startup@example.com")
+    user = app.database.user_by_email("startup@example.com")
     assert user is not None
-    account = database.find_oauth_account("google", "startup-subject")
+    account = app.database.find_oauth_account("google", "startup-subject")
     assert account is not None
     assert account["user_id"] == user["id"]
 
@@ -228,13 +226,13 @@ def test_user_without_google_sub_migrates(test_settings, tmp_path):
     )
     conn.close()
 
-    database.configure(old_settings)
-    database.init_db()
+    db = database.Database(old_settings)
+    db.init_db()
 
-    user = database.user_by_email("local@example.com")
+    user = db.user_by_email("local@example.com")
     assert user is not None
     assert user["session_epoch"] == 0
-    assert database.list_oauth_accounts(user["id"]) == []
+    assert db.list_oauth_accounts(user["id"]) == []
 
 
 def test_duplicate_google_sub_blocks_migration(test_settings, tmp_path):
@@ -257,11 +255,11 @@ def test_duplicate_google_sub_blocks_migration(test_settings, tmp_path):
     )
     conn.close()
 
-    database.configure(old_settings)
+    db = database.Database(old_settings)
     with pytest.raises(RuntimeError, match="duplicate google_sub"):
-        database.init_db()
+        db.init_db()
 
-    with database.connection() as conn:
+    with db.connection() as conn:
         rows = conn.execute("SELECT google_sub FROM users ORDER BY id").fetchall()
     assert [row["google_sub"] for row in rows] == [
         "same-subject",
@@ -287,12 +285,12 @@ def test_case_insensitive_duplicate_emails_block_migration(test_settings, tmp_pa
     )
     conn.close()
 
-    database.configure(old_settings)
+    db = database.Database(old_settings)
     with pytest.raises(RuntimeError, match="duplicate emails"):
-        database.init_db()
+        db.init_db()
 
     # The transaction rolls back, leaving the original table intact.
-    with database.connection() as conn:
+    with db.connection() as conn:
         rows = conn.execute("SELECT email FROM users ORDER BY id").fetchall()
     assert [row["email"] for row in rows] == [
         "Same@example.com",

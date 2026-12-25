@@ -17,11 +17,12 @@ class Health:
         payload: dict[str, Any] = {"status": "ok"}
         if self.check_db:
             try:
+                # The app's own database (set by App in request.state).  No
+                # process-wide fallback: without one there is nothing trusted
+                # to check, so the endpoint reports degraded.
                 db = request.state.get("database")
                 if db is None:
-                    from .database import default_database
-
-                    db = default_database()
+                    raise RuntimeError("no database bound to request")
                 with db.connection() as conn:
                     conn.execute("SELECT 1").fetchone()
                 payload["database"] = "ok"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import warnings
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Mapping
 
@@ -125,8 +126,8 @@ class Database:
 
     Each ``App`` owns one ``Database`` bound to its own ``Settings`` so two
     apps in one process never share a database file by accident.  The
-    module-level helper functions below delegate to a default ``Database``
-    for backwards compatibility (single-app deployments).
+    module-level helper functions at the end of this module are deprecated
+    (since 0.6.0a1, removal planned for 0.6.0b1); use an explicit instance.
     """
 
     def __init__(self, config=None) -> None:
@@ -540,7 +541,7 @@ class Database:
     def pending_invites(self, user_id: int) -> list[dict[str, Any]]:
         """Invites matching any verified email attached to the user."""
 
-        emails = verified_emails(user_id)
+        emails = self.verified_emails(user_id)
         if not emails:
             return []
         placeholders = ",".join("?" for _ in emails)
@@ -558,26 +559,47 @@ class Database:
             return [dict(row) for row in rows]
 
 
-# --- Default database (legacy single-app compatibility) --------------------
+# --- Default database (deprecated since 0.6.0a1, removal planned 0.6.0b1) --
+# The module-level helpers below delegate to a process-wide default
+# ``Database`` for single-app backwards compatibility.  They are deprecated:
+# framework internals use the per-app ``Database`` (``app.database`` /
+# ``request.state["database"]``), and new code should do the same.
 
 _default_database: Database | None = None
 
 
-def default_database() -> Database:
+def _warn_legacy(name: str) -> None:
+    warnings.warn(
+        f"{name} is deprecated since 0.6.0a1 and will be removed in 0.6.0b1; "
+        "use an explicit Database instance (app.database or "
+        "request.state['database']) instead",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+def _get_default_database() -> Database:
     global _default_database
     if _default_database is None:
         _default_database = Database(globals()["settings"])
     return _default_database
 
 
+def default_database() -> Database:
+    _warn_legacy("database.default_database")
+    return _get_default_database()
+
+
 def configure(config) -> None:
     """Point the legacy module-level helpers at ``config``'s database.
 
-    Framework internals prefer the per-app ``Database`` (``request.state
-    ["database"]``); this exists for single-app code that calls the
-    module-level helpers such as ``database.get_user`` directly.
+    Deprecated since 0.6.0a1 (removal planned for 0.6.0b1): construct a
+    ``Database`` explicitly or pass settings to ``make_app``.  Retained so
+    single-app code calling the module-level helpers keeps working for one
+    pre-release cycle.
     """
 
+    _warn_legacy("database.configure")
     global settings, DB_FILE, _default_database
     settings = config
     DB_FILE = str(config.database_path)
@@ -585,74 +607,91 @@ def configure(config) -> None:
 
 
 def connect() -> sqlite3.Connection:
-    return default_database().connect()
+    _warn_legacy("database.connect")
+    return _get_default_database().connect()
 
 
 @contextmanager
 def connection() -> Iterator[sqlite3.Connection]:
-    with default_database().connection() as conn:
+    _warn_legacy("database.connection")
+    with _get_default_database().connection() as conn:
         yield conn
 
 
 def _db_path() -> str:
-    return default_database().db_path
+    return _get_default_database().db_path
 
 
 def init_db(extra_migrations=None) -> int:
-    return default_database().init_db(extra_migrations=extra_migrations)
+    _warn_legacy("database.init_db")
+    return _get_default_database().init_db(extra_migrations=extra_migrations)
 
 
 def _delegate(name, *args, **kwargs):
-    return getattr(default_database(), name)(*args, **kwargs)
+    _warn_legacy(f"database.{name}")
+    return getattr(_get_default_database(), name)(*args, **kwargs)
 
 
 def get_user(user_id: int) -> dict[str, Any] | None:
-    return default_database().get_user(user_id)
+    _warn_legacy("database.get_user")
+    return _get_default_database().get_user(user_id)
 
 
 def user_by_email(email: str) -> dict[str, Any] | None:
-    return default_database().user_by_email(email)
+    _warn_legacy("database.user_by_email")
+    return _get_default_database().user_by_email(email)
 
 
 def user_by_verified_email(email: str) -> dict[str, Any] | None:
-    return default_database().user_by_verified_email(email)
+    _warn_legacy("database.user_by_verified_email")
+    return _get_default_database().user_by_verified_email(email)
 
 
 def create_user(email: str | None = None, name: str | None = None) -> int:
-    return default_database().create_user(email, name)
+    _warn_legacy("database.create_user")
+    return _get_default_database().create_user(email, name)
 
 
 def session_epoch(user_id: int) -> int | None:
-    return default_database().session_epoch(user_id)
+    _warn_legacy("database.session_epoch")
+    return _get_default_database().session_epoch(user_id)
 
 
 def bump_session_epoch(user_id: int) -> int:
-    return default_database().bump_session_epoch(user_id)
+    _warn_legacy("database.bump_session_epoch")
+    return _get_default_database().bump_session_epoch(user_id)
 
 
 def find_oauth_account(provider: str, subject: str) -> dict[str, Any] | None:
-    return default_database().find_oauth_account(provider, subject)
+    _warn_legacy("database.find_oauth_account")
+    return _get_default_database().find_oauth_account(provider, subject)
 
 
 def link_account(user_id: int, identity: Any) -> int:
-    return default_database().link_account(user_id, identity)
+    _warn_legacy("database.link_account")
+    return _get_default_database().link_account(user_id, identity)
 
 
 def touch_oauth_login(account_id: int) -> None:
-    default_database().touch_oauth_login(account_id)
+    _warn_legacy("database.touch_oauth_login")
+    _get_default_database().touch_oauth_login(account_id)
 
 
 def unlink_account(user_id: int, provider: str) -> bool:
-    return default_database().unlink_account(user_id, provider)
+    _warn_legacy("database.unlink_account")
+    return _get_default_database().unlink_account(user_id, provider)
 
 
 def list_oauth_accounts(user_id: int) -> list[dict[str, Any]]:
-    return default_database().list_oauth_accounts(user_id)
+    _warn_legacy("database.list_oauth_accounts")
+    return _get_default_database().list_oauth_accounts(user_id)
 
 
 def verified_emails(user_id: int) -> list[str]:
-    return default_database().verified_emails(user_id)
+    _warn_legacy("database.verified_emails")
+    return _get_default_database().verified_emails(user_id)
 
 
 def pending_invites(user_id: int) -> list[dict[str, Any]]:
-    return default_database().pending_invites(user_id)
+    _warn_legacy("database.pending_invites")
+    return _get_default_database().pending_invites(user_id)

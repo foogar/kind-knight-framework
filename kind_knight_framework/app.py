@@ -11,7 +11,7 @@ import uuid
 from typing import Any, Awaitable, Callable, Mapping, Sequence, Union
 
 from . import auth, database, ratelimit
-from .cache import default_cache
+from .cache import ResponseCache
 from .config import Settings, settings as default_settings
 from .cors import Cors, CorsConfig
 from .health import Health
@@ -97,10 +97,9 @@ class App:
         self.settings.validate()
         # Per-app database handle: framework internals always use this
         # instance (via request.state), so apps never share a database by
-        # accident.  The legacy module-level pointer is kept only for
-        # single-app code calling database.* helpers directly.
+        # accident.  The legacy module-level database helpers are deprecated
+        # since 0.6.0a1 and no longer repointed here.
         self.database = database.Database(self.settings)
-        database.configure(self.settings)
         self.static_dir = static_dir or self.settings.static_dir
         self.static_prefix = static_prefix.rstrip("/")
         self.max_body_bytes = max_body_bytes
@@ -130,7 +129,7 @@ class App:
             getattr(self.settings, "rate_limit_backend", "memory"),
             database=self.database,
         )
-        self.response_cache = response_cache or default_cache
+        self.response_cache = response_cache or ResponseCache()
         self.auth_prefix = auth_prefix if auth_prefix.endswith("/") else auth_prefix + "/"
         self.oauth_home = oauth_home or "/"
         self.on_startup = tuple(on_startup or ())
@@ -227,6 +226,7 @@ class App:
             request.state["database"] = self.database
             request.state["session_store"] = self.session_store
             request.state["rate_limiter"] = self.rate_limiter
+            request.state["response_cache"] = self.response_cache
             request.state["auth_prefix"] = self.auth_prefix
             request.state["oauth_home"] = self.oauth_home
             if self.security is not None:

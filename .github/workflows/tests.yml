@@ -20,7 +20,7 @@ jobs:
             extras: "test,templating"
           - python-version: "3.11"
             extras: "test,oauth-oidc"
-          - python-version: "3.10"
+          - python-version: "3.14"
             extras: "test"
           - python-version: "3.12"
             extras: "test"

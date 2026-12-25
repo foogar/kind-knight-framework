@@ -114,7 +114,7 @@ install_oauth(app)  # registers /auth/<provider>/login and callback routes
 
 Provider accounts are stored separately from app users, so signing in with Google and later linking Facebook lands on the same account and the same data. Linking is explicit (`/auth/<provider>/login?link=1` while signed in) or automatic when a trusted provider asserts a verified email. Configure per-provider trust with `OAUTH_<PROVIDER>_TRUST_EMAIL=1`; verified-email auto-linking is on for Google and Azure and off for GitHub and Facebook by default.
 
-> **Facebook caveat:** Facebook exposes no email-verification flag, so its email is never treated as provider-verified. Setting `OAUTH_FACEBOOK_TRUST_EMAIL=1` (legacy) or `OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING=1` explicitly opts into linking by that *unverified* email — if the address later changes or was never verified, another Facebook identity must not silently inherit an existing account. Keep both off unless you explicitly accept that risk; a startup warning is logged when either is enabled. Prefer explicit linking (`?link=1` while signed in) instead.
+> **Facebook caveat:** Facebook exposes no email-verification flag, so its email is never treated as provider-verified. Setting `OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING=1` explicitly opts into linking by that *unverified* email — if the address later changes or was never verified, another Facebook identity must not silently inherit an existing account. (The legacy `OAUTH_FACEBOOK_TRUST_EMAIL` alias was removed in 0.6.0; it no longer enables this.) Keep it off unless you explicitly accept that risk; a startup warning is logged when it is enabled. Prefer explicit linking (`?link=1` while signed in) instead.
 
 Facebook's Graph API versions expire, so the provider builds its endpoints from a supported version (currently `v27.0`). Set `OAUTH_FACEBOOK_API_VERSION` to move to a newer version before Meta removes the default one.
 
@@ -324,9 +324,13 @@ which suits the lightweight apps this framework targets.
 - **Per-app databases:** each `App` owns a `Database` (`app.database`, also
   at `request.state["database"]`) plus its own session store, so two apps in
   one process with different `DATABASE_PATH`s stay isolated. The legacy
-  module-level `database.*` helpers bind to the most recently configured
-  database (single-app convenience); app code handling requests should use
-  `request.state["database"]`.
+  module-level `database.*` helpers are deprecated since 0.6.0a1 (removal
+  planned for 0.6.0b1) and are no longer repointed by `make_app()`; use an
+  explicit `Database(settings)` instance or `request.state["database"]`.
+- **Response caches are per-app:** each `App` owns a `ResponseCache`
+  (`app.response_cache`, also at `request.state["response_cache"]`), and
+  `@cached` prefers it. The module-level `cache.default_cache` is a
+  deprecated fallback for handlers called outside an app request.
 - **Static and response caches** are per-process optimisations only; they
   duplicate across workers but never affect correctness. Static serving
   always validates `mtime`/`size` and sends ETags.
@@ -383,12 +387,16 @@ pip install --pre kind-knight-framework==0.6.0a1
 
 **0.5.0 breaking change:** the legacy global `@route`/`@websocket`/`dispatch` helpers were removed. Migrate by creating a `Router`, registering on it (`@router.route(...)`), and passing it to `make_app(router=router)` (OAuth `install(app)` already binds to `app.router`).
 
-**0.6.0 (in development):** planned breaking cleanup of the legacy module-level
-database helpers and shared singletons (deprecation warnings in `0.6.0a1`,
-removal by `0.6.0b1`), streaming responses, response-cache invalidation, an
-optional Redis rate-limiter backend, and OAuth mock-transport tests. See
-`checklist.md` §21 for the plan; migrate single-app database helper calls to
-`app.database` / `request.state["database"]` ahead of the removal.
+**0.6.0 (in development):** breaking cleanup of the legacy module-level
+database helpers and shared singletons — deprecation warnings landed in
+`0.6.0a1` (module-level `database.*` helpers, `cache.default_cache`,
+`ratelimit.limiter` fallback) with removal by `0.6.0b1`; the
+`OAUTH_FACEBOOK_TRUST_EMAIL` alias is already removed, and Python 3.10 is no
+longer supported. Still to come: streaming responses, response-cache
+invalidation, an optional Redis rate-limiter backend, and OAuth
+mock-transport tests. See `checklist.md` §21; migrate single-app database
+helper calls to an explicit `Database(settings)` instance,
+`app.database`, or `request.state["database"]` ahead of the removal.
 
 ## Extending
 

@@ -51,6 +51,7 @@ class FakeProvider:
 
 
 def test_verified_email_links_multiple_providers(test_settings):
+    db = database.Database(test_settings)
     provider = FakeProvider()
     request = make_request(state={"settings": test_settings})
     first = oauth._resolve_user(
@@ -64,7 +65,7 @@ def test_verified_email_links_multiple_providers(test_settings):
         OAuthIdentity("other", "subject-2", "user@example.com", True, "Test"),
     )
     assert first == second
-    accounts = database.list_oauth_accounts(first)
+    accounts = db.list_oauth_accounts(first)
     assert {account["provider"] for account in accounts} == {"fake", "other"}
 
 
@@ -77,6 +78,7 @@ def test_known_identity_returns_same_user(test_settings):
 
 
 def test_verified_email_does_not_auto_link_for_untrusted_provider(test_settings):
+    db = database.Database(test_settings)
     provider = FakeProvider()
     provider.config = ProviderConfig(
         client_id="id",
@@ -96,10 +98,11 @@ def test_verified_email_does_not_auto_link_for_untrusted_provider(test_settings)
         OAuthIdentity("other", "subject-2", "user@example.com", True, "Test"),
     )
     assert first != second
-    assert database.get_user(second)["email"] is None
+    assert db.get_user(second)["email"] is None
 
 
 def test_unverified_email_does_not_auto_link(test_settings):
+    db = database.Database(test_settings)
     provider = FakeProvider()
     request = make_request(state={"settings": test_settings})
     first = oauth._resolve_user(
@@ -113,12 +116,13 @@ def test_unverified_email_does_not_auto_link(test_settings):
         OAuthIdentity("other", "subject-2", "user@example.com", False, "Test"),
     )
     assert first != second
-    assert database.get_user(second)["email"] is None
+    assert db.get_user(second)["email"] is None
 
 
 def test_explicit_link_intent(test_settings):
+    db = database.Database(test_settings)
     provider = FakeProvider()
-    uid = database.create_user("user@example.com", "Test")
+    uid = db.create_user("user@example.com", "Test")
     request = make_request(
         cookies={oauth.INTENT_COOKIE: "link"},
         session={"uid": uid},
@@ -130,13 +134,14 @@ def test_explicit_link_intent(test_settings):
         OAuthIdentity("other", "subject-9", "other@example.com", True, "Other"),
     )
     assert linked == uid
-    assert database.find_oauth_account("other", "subject-9")["user_id"] == uid
+    assert db.find_oauth_account("other", "subject-9")["user_id"] == uid
 
 
 def test_link_conflict_returns_409(test_settings):
+    db = database.Database(test_settings)
     provider = FakeProvider()
     first = oauth._resolve_user(provider=provider, request=make_request(state={"settings": test_settings}), identity=OAuthIdentity("fake", "subject-1", "a@example.com", True))
-    second = database.create_user("b@example.com", "B")
+    second = db.create_user("b@example.com", "B")
     request = make_request(
         cookies={oauth.INTENT_COOKIE: "link"},
         session={"uid": second},
@@ -178,9 +183,10 @@ def test_facebook_email_trust_is_opt_in():
 
 
 def test_facebook_unverified_linking_requires_explicit_policy(test_settings, caplog):
+    db = database.Database(test_settings)
     from kind_knight_framework.auth.providers.facebook import FacebookProvider
 
-    existing = database.create_user("victim@example.com", "Victim")
+    existing = db.create_user("victim@example.com", "Victim")
     identity = OAuthIdentity(
         "facebook", "fb-1", "victim@example.com", False, "Attacker"
     )
@@ -203,9 +209,9 @@ def test_facebook_unverified_linking_requires_explicit_policy(test_settings, cap
     # Policy off: a separate account, no silent attach to the victim.
     separate = oauth._resolve_user(request, fake_provider(), identity)
     assert separate != existing
-    assert database.find_oauth_account("facebook", "fb-1")["user_id"] == separate
+    assert db.find_oauth_account("facebook", "fb-1")["user_id"] == separate
 
-    existing2 = database.create_user("second@example.com", "Second")
+    existing2 = db.create_user("second@example.com", "Second")
     identity2 = OAuthIdentity(
         "facebook", "fb-2", "second@example.com", False, "User"
     )
@@ -217,20 +223,22 @@ def test_facebook_unverified_linking_requires_explicit_policy(test_settings, cap
         identity2,
     )
     assert linked == existing2
-    row = database.find_oauth_account("facebook", "fb-2")
+    row = db.find_oauth_account("facebook", "fb-2")
     assert row["user_id"] == existing2
     assert row["email_verified"] == 0
 
 
-def test_facebook_legacy_trust_env_maps_to_unverified_policy(monkeypatch, caplog):
+def test_facebook_legacy_trust_env_no_longer_enables_unverified_linking(monkeypatch, caplog):
+    # The deprecated OAUTH_FACEBOOK_TRUST_EMAIL alias was removed in 0.6.0:
+    # it must not enable unverified-email linking (explicit opt-in only).
     from kind_knight_framework.auth.providers.facebook import FacebookProvider
 
     monkeypatch.setenv("OAUTH_FACEBOOK_TRUST_EMAIL", "1")
     monkeypatch.delenv("OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING", raising=False)
     with caplog.at_level("WARNING"):
         config = FacebookProvider.config_from_env("https://example.test")
-    assert config.allow_unverified_email_linking is True
-    assert "unverified-email account linking" in caplog.text
+    assert config.allow_unverified_email_linking is False
+    assert "unverified-email account linking is enabled" not in caplog.text
 
 
 def test_facebook_uses_a_supported_graph_version():

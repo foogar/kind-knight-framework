@@ -109,9 +109,20 @@ def test_template_render_injects_csrf(tmp_path):
 
 
 def test_health_database_check(test_settings):
-    response = Health(check_db=True).response(make_request())
+    from kind_knight_framework.database import Database
+
+    request = make_request(state={"database": Database(test_settings)})
+    response = Health(check_db=True).response(request)
     assert response.status == 200
     assert b'"database":"ok"' in response.body
+
+
+def test_health_database_check_without_bound_database_is_degraded():
+    # No per-app database in request state: nothing trusted to check, so the
+    # endpoint reports degraded instead of falling back to a global database.
+    response = Health(check_db=True).response(make_request())
+    assert response.status == 503
+    assert b'"database":"error"' in response.body
 
 
 def test_request_logger(caplog):

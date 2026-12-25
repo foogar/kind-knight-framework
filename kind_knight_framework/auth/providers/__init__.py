@@ -131,16 +131,10 @@ class OAuthProvider:
             f"OAUTH_{upper}_ALLOW_UNVERIFIED_EMAIL_LINKING",
             cls.allow_unverified_email_linking,
         )
-        # Backwards compat: the legacy TRUST_EMAIL switch for Facebook was
-        # documented as opting into trusting its (unverifiable) email.  Honour
-        # it as the explicit unverified-linking policy, but warn loudly.
-        if cls.name == "facebook" and trust:
-            allow_unverified = True
         if allow_unverified and cls.name == "facebook":
             LOGGER.warning(
                 "OAUTH_FACEBOOK: unverified-email account linking is enabled "
-                "(OAUTH_FACEBOOK_TRUST_EMAIL / "
-                "OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING). Facebook does "
+                "(OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING). Facebook does "
                 "not expose an email-verification flag; linking by email can "
                 "attach a Facebook identity to an existing account based on "
                 "an unverified address. Keep this off unless you accept that risk."

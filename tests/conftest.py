@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from kind_knight_framework import auth, config, database, ratelimit, sessions
+from kind_knight_framework import auth, config, database, sessions
 from kind_knight_framework.cache import default_cache
 
 
@@ -23,19 +23,16 @@ def test_settings(tmp_path):
         static_dir=tmp_path / "static",
         templates_dir=tmp_path / "templates",
     )
-    database.configure(settings)
-    database.init_db()
+    database.Database(settings).init_db()
     return settings
 
 
 @pytest.fixture(autouse=True)
 def _reset_state():
-    ratelimit.limiter.reset()
     default_cache.clear()
     sessions._store = None
     auth._invalidate_epoch_cache()
     yield
-    ratelimit.limiter.reset()
     default_cache.clear()
     sessions._store = None
     auth._invalidate_epoch_cache()
