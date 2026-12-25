@@ -241,3 +241,63 @@
 - [x] Session-secret rotation grace (`SESSION_SECRET_PREVIOUS` verify-only;
       new cookies always sign with the current secret).
 - [x] Version bump to `0.5.0`.
+
+## 21. 0.6.0 — kitchen-sink bundle (breaking changes allowed)
+Scope decided 2026-12-25: all remaining deferred items in one release.
+Alpha pattern mirrors 0.4/0.5: deprecate in a1, remove in b1, soak, then stable.
+Explicitly out of scope: settings-singleton removal, framework-generated
+service workers (decision 1B stands), request-body streaming, WebSocket changes.
+
+### 21a. Breaking cleanup (`0.6.0a1`, removal by `0.6.0b1`)
+- [ ] Deprecate (warnings in a1, remove in b1): legacy module-level database
+      layer (`database.default_database()`, `database.configure()`, module
+      helpers `connect`/`connection`/`init_db`/`get_user`/`user_by_email`/…)
+      and their top-level exports in `kind_knight_framework/__init__.py`.
+      Migration path: `app.database` / `request.state["database"]`.
+- [ ] Switch internal `default_database()` fallbacks (`health`, `sessions`,
+      `auth`, `auth.oauth`, `ratelimit`) to the per-app database; request-less
+      code paths re-check their contracts before the fallback is dropped.
+- [ ] Remove deprecated `OAUTH_FACEBOOK_TRUST_EMAIL` alias (use
+      `OAUTH_FACEBOOK_ALLOW_UNVERIFIED_EMAIL_LINKING`).
+- [ ] De-singleton shared state: per-app `ResponseCache` by default instead of
+      module-level `cache.default_cache` (`cache.install()` included); drop the
+      module-level `ratelimit.limiter` fallback in favour of
+      `request.state["rate_limiter"]`.
+- [ ] Drop Python 3.10 (EOL Oct 2026): `requires-python >=3.11`, CI matrix
+      3.11–3.14, README/CI docs updated.
+- [ ] Version bump to `0.6.0a1`; README documents the upcoming breaking changes.
+
+### 21b. Streaming responses + cache invalidation (`0.6.0a2`)
+- [ ] `StreamingResponse`: sync/async iterable of `bytes` chunks; generators
+      and files closed on completion and on client disconnect.
+- [ ] `App._send` emits multiple `http.response.body` messages (`more_body`),
+      correct HEAD handling, no `Content-Length` for streams.
+- [ ] File-response helper with single-range support on streamed slices;
+      static serving streams large files instead of `read_bytes()` (stat-based
+      ETags for streamed files, SHA ETags for the cached small-file path).
+- [ ] Interactions: `@cached` and gzip bypass streaming responses; logger and
+      `TestClient` handle multi-chunk bodies (chunk-boundary test).
+- [ ] Request bodies stay buffered under `max_body_bytes` (streaming requests
+      out of scope, documented).
+- [ ] `ResponseCache` invalidation API: `delete(key)`, prefix invalidation,
+      and tag-based invalidation via `@cached(tags=[...])` (closes §8 item).
+
+### 21c. Scaling backends + OAuth hardening (`0.6.0a3`)
+- [ ] Optional `redis` extra; `RedisRateLimiter` implementing the sync
+      `RateLimitBackend` protocol (sorted-set sliding window),
+      `RATE_LIMIT_BACKEND=redis` / `REDIS_URL`, lazy import, fake-client
+      injection so tests need no server. Redis session store only if it falls
+      out naturally, otherwise deferred.
+- [ ] OAuth provider HTTP tests via `httpx.MockTransport`: audit providers for
+      a transport/client injection point (default behaviour unchanged), then
+      cover login/callback/userinfo flows (closes §11 item).
+- [ ] Token-revocation hook — decision gate: framework stores no provider
+      refresh tokens today, so either document as a non-goal or add a provider
+      `revoke_token` hook invoked on unlink/logout only if tokens get stored.
+      No dead code without a consumer.
+
+### 21d. Release
+- [ ] Remove everything deprecated in a1; version bump to `0.6.0b1` (beta soak
+      in Checklist production, as with 0.4.0/0.5.0).
+- [ ] README: final 0.6.0 breaking-change/migration notes, stable install command.
+- [ ] Full test suite + CI matrix green; commit, tag `v0.6.0`, push.

@@ -376,12 +376,19 @@ Versions follow SemVer-shaped numbers with PEP 440 pre-release suffixes:
 The single source of truth is `kind_knight_framework/_version.py`; `pyproject.toml` reads it dynamically. Current stable:
 
 ```bash
-pip install kind-knight-framework==0.4.0   # or: pip install -e .  from a clone
+pip install kind-knight-framework==0.5.0   # or: pip install -e .  from a clone
 # Pre-releases need pip's --pre flag:
-pip install kind-knight-framework==0.5.0
+pip install --pre kind-knight-framework==0.6.0a1
 ```
 
 **0.5.0 breaking change:** the legacy global `@route`/`@websocket`/`dispatch` helpers were removed. Migrate by creating a `Router`, registering on it (`@router.route(...)`), and passing it to `make_app(router=router)` (OAuth `install(app)` already binds to `app.router`).
+
+**0.6.0 (in development):** planned breaking cleanup of the legacy module-level
+database helpers and shared singletons (deprecation warnings in `0.6.0a1`,
+removal by `0.6.0b1`), streaming responses, response-cache invalidation, an
+optional Redis rate-limiter backend, and OAuth mock-transport tests. See
+`checklist.md` §21 for the plan; migrate single-app database helper calls to
+`app.database` / `request.state["database"]` ahead of the removal.
 
 ## Extending
 
